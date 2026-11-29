@@ -9802,6 +9802,9 @@ export class InteractiveMode implements InteractiveModeContext {
 		await controller.handle(text);
 	}
 
+	handleFocusedCompactCommand(customInstructions?: string, mode?: CompactMode): Promise<void> {
+		return this.#commandController.handleFocusedCompactCommand(customInstructions, mode);
+	}
 	handleCompactCommand(
 		customInstructions?: string,
 		mode?: CompactMode,

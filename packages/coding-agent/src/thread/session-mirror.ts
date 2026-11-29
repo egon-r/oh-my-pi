@@ -53,6 +53,7 @@ import type {
 } from "../session/agent-session-types";
 import type { IdleMaintenanceOptions } from "../session/idle-maintenance";
 import type { CustomMessage } from "../session/messages";
+import type { CompactMode } from "../session/compact-modes";
 import type { ServingModel } from "../session/retry-fallback-chains";
 import type { ModelUsageRecord, SessionEntry, UsageStatistics } from "../session/session-entries";
 import type { AgentDefinition } from "../task/types";
@@ -252,6 +253,7 @@ export type SessionHostProtocol = {
 	resume: RpcMethod<[], void>;
 	retry: RpcMethod<[], boolean>;
 	abortRetry: RpcMethod<[], void>;
+	compact: RpcMethod<[customInstructions?: string, mode?: CompactMode], void>;
 	abortCompaction: RpcMethod<[reason?: unknown], void>;
 	setModelTemporary: RpcMethod<
 		[model: Model, thinkingLevel?: ConfiguredThinkingLevel, options?: { ephemeral?: boolean }],

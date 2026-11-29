@@ -84,6 +84,10 @@ async function handleCompactTui(command: ParsedSlashCommand, runtime: TuiSlashCo
 		return;
 	}
 	const { ctx } = runtime;
+	if (ctx.focusedAgentId) {
+		await ctx.handleFocusedCompactCommand(parsed.instructions, parsed.mode);
+		return;
+	}
 	const origin = runtime.followUp;
 	// A switch still applying (or rolling back) decides which conversation is live.
 	if (origin && ctx.session.isSessionTransitioning) await ctx.session.waitForSessionTransition();
@@ -310,7 +314,7 @@ export const BUILTIN_LIFECYCLE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> =
 		acpInputHint: `[${COMPACT_MODES.map(mode => mode.name).join("|")}] [focus]`,
 		allowArgs: true,
 		getTuiAutocompleteDescription: runtime => {
-			const usage = runtime.ctx.session.getContextUsage();
+			const usage = runtime.ctx.viewSession.getContextUsage();
 			return usage ? `Compact: context ${Math.round(usage.percent)}% used` : "Compact: context unavailable";
 		},
 		handle: handleCompact,

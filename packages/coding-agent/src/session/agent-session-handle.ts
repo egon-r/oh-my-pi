@@ -20,6 +20,7 @@ import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
 import type { ExtensionRunner } from "../extensibility/extensions";
 import type { ContextUsage } from "../extensibility/extensions/types";
+import type { CompactMode } from "./compact-modes";
 import type { Skill } from "../extensibility/skills";
 import type { GoalModeState } from "../goals/state";
 import type { TokenRateMeter } from "../utils/token-rate";
@@ -371,6 +372,8 @@ export interface AgentViewSession extends AgentSessionHandle {
 	retry(): Promise<boolean>;
 	/** Cancel a pending retry. */
 	abortRetry(): void;
+	/** Compact the session context in place. Foreground modes only: a focused subagent cannot hand off. */
+	compact(customInstructions?: string, options?: { mode?: CompactMode }): Promise<unknown>;
 	/** Cancel an in-progress compaction. */
 	abortCompaction(reason?: unknown): void;
 	/** Run a side turn (e.g. /btw) against the session's model without touching its transcript. */

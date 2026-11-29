@@ -2150,6 +2150,48 @@ export class CommandController {
 	}
 
 	/**
+	 * `/compact` while a subagent is focused. Compacts the viewed session itself. Refused while it works
+	 * (its loop would race the history rewrite) and for background modes (handoff replaces the session).
+	 */
+	async handleFocusedCompactCommand(customInstructions?: string, mode?: CompactMode): Promise<void> {
+		const session = this.ctx.viewSession;
+		if (mode && findCompactMode(mode)?.background) {
+			this.ctx.showWarning(`/compact ${mode} is not available on a subagent`);
+			return;
+		}
+		if (session.isStreaming || session.isRetrying) {
+			this.ctx.showWarning("Subagent is working; compact it once it is idle");
+			return;
+		}
+		if (session.isCompacting) {
+			this.ctx.showWarning("Subagent context is already compacting");
+			return;
+		}
+		if (session.messages.length < 2) {
+			this.ctx.showWarning("Nothing to compact (no messages yet)");
+			return;
+		}
+		this.ctx.showStatus("Compacting subagent context…");
+		try {
+			await session.compact(customInstructions, mode ? { mode } : undefined);
+		} catch (error) {
+			if (error instanceof CompactionCancelledError) {
+				this.ctx.showError("Compaction cancelled");
+				return;
+			}
+			const message = error instanceof Error ? error.message : String(error);
+			logger.error("Subagent compaction failed", { error: message });
+			this.ctx.showError(`Compaction failed: ${message}`);
+			return;
+		}
+		if (this.ctx.viewSession !== session) return;
+		this.ctx.rebuildChatFromMessages({ reuseSettledComponents: true });
+		this.ctx.statusLine.invalidate();
+		this.ctx.ui.requestRender(true, { clearScrollback: true });
+		this.ctx.showStatus("Subagent compaction complete");
+	}
+
+	/**
 	 * Run the `/compact` queued for the next yield once the session goes quiet. One watcher serves the
 	 * request from the moment it is queued, so no single event (a setup that bails without an
 	 * `agent_end`) can strand it; later calls join the running watcher.

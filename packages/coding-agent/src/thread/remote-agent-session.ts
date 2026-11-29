@@ -88,6 +88,7 @@ import { BlobStore, type BlobPutOptions, type BlobPutResult, lazyImageDataSync }
 import type { IdleMaintenanceOptions } from "../session/idle-maintenance";
 import type { CustomMessage } from "../session/messages";
 import { resolveRoleModelCycle, serviceTierForModel } from "../session/model-controls";
+import type { CompactMode } from "../session/compact-modes";
 import type { ServingModel } from "../session/retry-fallback-chains";
 import {
 	buildSessionContext,
@@ -759,6 +760,10 @@ export class RemoteAgentSession implements AgentViewSession {
 
 	abortRetry(): void {
 		this.#notify("abortRetry");
+	}
+
+	compact(customInstructions?: string, options?: { mode?: CompactMode }): Promise<void> {
+		return this.#command("compact", customInstructions, options?.mode);
 	}
 
 	abortCompaction(reason?: unknown): void {
