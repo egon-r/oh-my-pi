@@ -257,8 +257,8 @@ describe("focused subagent view slash commands", () => {
 	});
 
 	it("keeps other commands gated to the main session, draft intact", async () => {
-		const { editor, prompt } = await submit("/compact");
-		expect(editor.getText()).toBe("/compact");
+		const { editor, prompt } = await submit("/shake");
+		expect(editor.getText()).toBe("/shake");
 		expect(prompt).not.toHaveBeenCalled();
 	});
 
