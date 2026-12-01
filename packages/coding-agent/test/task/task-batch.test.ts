@@ -477,6 +477,7 @@ describe("task.batch validation", () => {
 						"task.batch": batch,
 						"task.structured": structured,
 						"task.isolation.enabled": isolation,
+						"task.perCallModel": "off",
 					},
 				}),
 			);

@@ -376,7 +376,7 @@ export const cfgTaskPerCallModel = register({
 	id: "task.perCallModel",
 	type: "enum",
 	values: ["off", "eval", "on"] as const,
-	default: "off",
+	default: "on",
 	ui: {
 		tab: "tasks",
 		group: "Subagents",
