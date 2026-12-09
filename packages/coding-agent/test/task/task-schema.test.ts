@@ -127,9 +127,13 @@ describe("task spawn validation", () => {
 		vi.restoreAllMocks();
 	});
 
-	async function executeText(params: unknown, agents: AgentDefinition[] = []): Promise<string> {
+	async function executeText(
+		params: unknown,
+		agents: AgentDefinition[] = [],
+		settingsOverride: Record<string, unknown> = {},
+	): Promise<string> {
 		mockDiscovery(agents);
-		const tool = await TaskTool.create(createSession());
+		const tool = await TaskTool.create(createSession(settingsOverride));
 		const result = await tool.execute("tool-call", params);
 		return result.content.find(part => part.type === "text")?.text ?? "";
 	}
@@ -171,7 +175,7 @@ describe("task spawn validation", () => {
 		expect(schema(params) instanceof type.errors).toBe(false);
 		const scout = loadBundledAgents().find(agent => agent.name === "scout");
 		if (!scout) throw new Error("Expected the bundled scout agent");
-		expect(await executeText(params, [scout])).toContain("task.perCallModel: off");
+		expect(await executeText(params, [scout], { "task.perCallModel": "off" })).toContain("task.perCallModel: off");
 	});
 
 	it("advertises approved selectors only while task.perCallModel is on", async () => {

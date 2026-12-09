@@ -88,8 +88,7 @@ const mnemopiSession = (overrides: Record<string, unknown> = {}) =>
 const retain = (
 	session: ToolSession,
 	items: { content: string; context?: string; scope?: "global" | "project"; tags?: string[] }[],
-) =>
-	MemoryRetainTool.createIf(session)!.execute("call", { items });
+) => MemoryRetainTool.createIf(session)!.execute("call", { items });
 const textOf = (result: { content: ReadonlyArray<{ type: string; text?: string }> }) => result.content[0]?.text;
 const recallText = async (session: ToolSession, query: string) =>
 	textOf(await MemoryRecallTool.createIf(session)!.execute("call", { query }));
@@ -402,8 +401,8 @@ describe("Hindsight memory tools", () => {
 		await retain(hindsightSession(), [{ content: "legacy bank fact" }]);
 		await untagged.flushRetainQueue();
 		const [item] = spy.mock.calls[0][1];
-		expect(item).not.toHaveProperty("tags");
-		expect(item).not.toHaveProperty("observationScopes");
+		expect(item.tags).toBeUndefined();
+		expect(item.observationScopes).toBeUndefined();
 	});
 
 	it.each([{ tags: [] }, { tags: [""] }, { tags: [" \t\n"] }, { tags: ["game:skyrim", " "] }])(

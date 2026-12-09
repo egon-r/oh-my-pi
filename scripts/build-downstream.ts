@@ -43,7 +43,7 @@ function downstreamHost(): DownstreamHost | null {
 		return {
 			platform: "linux",
 			arch: "x64",
-			addonNames: ["pi_natives.linux-x64-baseline.node", "pi_natives.linux-x64-modern.node"],
+			addonNames: ["pi_natives.linux-x64.node"],
 			nativePackage: "@oh-my-pi/pi-natives-linux-x64",
 			target: "bun-linux-x64",
 		};

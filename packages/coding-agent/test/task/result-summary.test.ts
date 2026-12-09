@@ -124,7 +124,7 @@ describe("formatTaskResultSummary", () => {
 			{ totalDurationMs: 5 },
 		);
 		expect(withModel).toContain(
-			'<task-result id="Scout" agent="scout" model="zhipu-coding-plan/glm-5.3-flash" status="completed"',
+			'<task-result id="Scout" agent="scout" status="completed" model="zhipu-coding-plan/glm-5.3-flash"',
 		);
 
 		const withoutModel = formatTaskResultSummary(settledResult("ok"), { totalDurationMs: 5 });
