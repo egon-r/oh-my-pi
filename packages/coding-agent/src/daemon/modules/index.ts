@@ -7,7 +7,9 @@ import { inferModule } from "./infer";
 import { lspModule } from "./lsp";
 import { mcpModule } from "./mcp";
 import { mutexModule } from "./mutex";
+import { perfModule } from "./perf";
 import { predictModule } from "./predict";
+import { providerSlotsModule } from "./provider-slots";
 import { speechModule } from "./speech";
 import { transcriptsModule } from "./transcripts";
 
@@ -20,6 +22,8 @@ export const DAEMON_MODULES: readonly DaemonModule[] = [
 	predictModule,
 	agentsModule,
 	mutexModule,
+	providerSlotsModule,
 	mcpModule,
 	transcriptsModule,
+	perfModule,
 ];

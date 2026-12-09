@@ -1,13 +1,18 @@
 import { directoryExists } from "@oh-my-pi/pi-utils";
-import { ClaudeSessionStore } from "./claude-session-store";
-import { CodexSessionStore } from "./codex-session-store";
+import type * as ClaudeStore from "./claude-session-store";
+import type * as CodexStore from "./codex-session-store";
 import type { ForeignSessionInfo, ForeignSessionSource, ForeignSessionStore } from "./foreign-session-store";
 import type { SessionInfo } from "./session-listing";
 import type { SessionManager } from "./session-manager";
 
 /** Construct the importer for a supported foreign session source. */
 export function createForeignSessionStore(source: ForeignSessionSource): ForeignSessionStore {
-	return source === "claude" ? new ClaudeSessionStore() : new CodexSessionStore();
+	if (source === "claude") {
+		const { ClaudeSessionStore } = require("./claude-session-store") as typeof ClaudeStore;
+		return new ClaudeSessionStore();
+	}
+	const { CodexSessionStore } = require("./codex-session-store") as typeof CodexStore;
+	return new CodexSessionStore();
 }
 
 /** Display name for a supported foreign session source. */
@@ -32,6 +37,19 @@ export function foreignSessionInfoToSessionInfo(info: ForeignSessionInfo): Sessi
 	};
 }
 
+/** Record where a conversation came from before saving the copy. */
+export function recordForeignSessionImport(
+	manager: SessionManager,
+	info: Pick<ForeignSessionInfo, "source" | "id" | "path"> & { cwd?: string },
+): void {
+	manager.appendCustomEntry("foreign_session_import", {
+		source: info.source,
+		sourceId: info.id,
+		sourcePath: info.path,
+		...(info.cwd === undefined ? {} : { sourceCwd: info.cwd }),
+	});
+}
+
 /** Import and persist one foreign session under a fresh OMP session identity. */
 export async function persistForeignSession(
 	store: ForeignSessionStore,
@@ -39,12 +57,7 @@ export async function persistForeignSession(
 	options?: { fallbackCwd?: string; sessionDir?: string; suppressBreadcrumb?: boolean },
 ): Promise<SessionManager> {
 	const imported = await store.load(info);
-	imported.appendCustomEntry("foreign_session_import", {
-		source: info.source,
-		sourceId: info.id,
-		sourcePath: info.path,
-		sourceCwd: info.cwd,
-	});
+	recordForeignSessionImport(imported, info);
 	if (options?.fallbackCwd && !(await directoryExists(imported.getCwd()))) {
 		await imported.moveTo(options.fallbackCwd);
 	}

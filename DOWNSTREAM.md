@@ -8,11 +8,10 @@ Behavioral changes this fork carries beyond the build and release pipeline (auth
 
 - **Per-item Hindsight retain tags.** The `retain` tool accepts optional per-item `tags` that replace the session-default tags for that item; global items stay untagged, tagged requests send `observation_scopes: combined`, and every item's tags are validated before any part of a batch is queued. Ported onto upstream's durable retain outbox. See [docs/memory.md](docs/memory.md).
 - **Local judgment fixes.** Small local models judge multi-question requests one question at a time (`LocalJudge`), and an explicit empty `retry.fallbackChains.judge` chain opts out of remote/session judge fallback. Opt-in quality runner: `bun packages/coding-agent/bench/local-judge.ts`. See [docs/local-models.md](docs/local-models.md).
-- **Subagent resolved model exposure.** A subagent's resolved model is surfaced in task envelopes and session history titles.
-- **`/compact` on a focused subagent.** While a subagent is focused in the TUI, `/compact [soft|remote|snapcompact] [focus]` compacts that subagent's own context (also for worker-hosted subagents via a new `compact` RPC). Idle-only: refused while the subagent streams or retries; `handoff` is refused. Fix in egon.4: the focused-view command gate now lets `/compact` through (egon.2 and egon.3 blocked it with "run in the main session").
+- **Subagent resolved model in history titles.** `history://` transcript titles include the subagent's resolved model (upstream 19.4 already surfaces it in task envelopes).
 - **Downstream build and release pipeline.** `scripts/build-downstream.ts`, `.github/workflows/downstream.yml`, archive hygiene checks, and this document.
 
-Superseded by upstream in the 19.1.0 merge: the global-untagged retain batching fix — upstream's outbox groups requests by tag set natively. Do not re-port it.
+Superseded by upstream in the 19.1.0 merge: the global-untagged retain batching fix — upstream's outbox groups requests by tag set natively. Do not re-port it. `/compact` on a focused subagent is likewise upstream since 19.4.x (`resolveSubagentCommand`); the fork's RPC plumbing was dropped in the 19.4.9 merge.
 
 ## Versions and supported platform
 

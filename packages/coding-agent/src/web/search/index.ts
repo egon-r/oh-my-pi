@@ -8,6 +8,7 @@
 import { type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
 import { type Api, type AssistantMessage, type AuthStorage, type Model, tokenUsage } from "@oh-my-pi/pi-ai";
+import type { FileTouchingTool } from "../../tools/earlier-calls";
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
 import { modelKind } from "@oh-my-pi/pi-catalog/types";
 import { formatAge, formatCount, prompt, truncate } from "@oh-my-pi/pi-utils";
@@ -21,9 +22,10 @@ import webSearchSystemPrompt from "../../prompts/system/web-search.md" with { ty
 import webSearchDescription from "../../prompts/tools/web-search.md" with { type: "text" };
 import { journalCompletion, type ModelUsageLedger } from "../../session/model-usage-journal";
 import { resolveConfiguredModelTarget } from "../../session/role-models";
-import { discoverAuthStorage } from "../../sdk";
+import { discoverSessionAuthStorage as discoverAuthStorage } from "../../session/auth-broker-config";
 import type { ToolSession } from "../../tools";
 import { throwIfAborted } from "../../tools/tool-errors";
+import { truncateForPrompt } from "../../tools/approval";
 import {
 	formatSearchProviderFailure,
 	formatSearchProviderFailures,
@@ -44,11 +46,7 @@ import {
 	type SearchResultDetails,
 } from "./types";
 
-import {
-	cfgProvidersAntigravityEndpoint,
-	cfgProvidersWebKeyless,
-	cfgProvidersWebSearchTimeoutSeconds,
-} from "../../session/settings";
+import { cfgProvidersWebKeyless, cfgProvidersWebSearchTimeoutSeconds } from "../../session/settings";
 
 /** Web search tool parameters schema */
 export const webSearchSchema = type({
@@ -296,14 +294,6 @@ async function executeSearch(
 		parsedQuery.sites.length > 0 && parsedQuery.sites.every(site => site.split("/", 1)[0] === "news.ycombinator.com");
 	if (!params.model && hnOnly) expanded = preferHackerNews(expanded, pool);
 
-	// Invariant across candidates; resolve once before walking the role chain.
-	let antigravityEndpointMode: "auto" | "production" | "sandbox" | undefined;
-	try {
-		antigravityEndpointMode = cfgProvidersAntigravityEndpoint.get(activeSettings);
-	} catch {
-		antigravityEndpointMode = undefined;
-	}
-
 	let timeoutMs = DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS * 1_000;
 	try {
 		const configuredSeconds = cfgProvidersWebSearchTimeoutSeconds.get(activeSettings);
@@ -322,8 +312,11 @@ async function executeSearch(
 	let lastProvider: { id: string; label: string } | undefined;
 	let failedResponseProvider: SearchResponse["provider"] = "none";
 	const scope = parsedQuery.hasConstraints ? scopeConstraints(parsedQuery) : undefined;
-	/** Engines that answered, but with nothing inside the query's scope directives. */
-	const scopeMisses: { id: SearchResponse["provider"]; label: string }[] = [];
+	/**
+	 * Engines that answered, but with nothing inside the query's scope directives. Also in
+	 * `failures`, so an engine that answers later names them in its fallback note.
+	 */
+	const scopeMisses: { provider: SearchProvider; error: SearchProviderError }[] = [];
 	// The tool result holds the text; this is the only place a search's tokens reach session totals.
 	const journal = journalCompletion(options.usageLedger, { purpose: "web-search", usageOnly: true });
 	for (const candidate of expanded) {
@@ -404,7 +397,6 @@ async function executeSearch(
 				modelRegistry,
 				explicit: candidate.explicit,
 				sessionId,
-				antigravityEndpointMode,
 			};
 			// An extension may own the request for its provider's models; availability stays the backend's.
 			const extensionSearch = modelRegistry.getProviderWebSearch(model.provider);
@@ -446,7 +438,12 @@ async function executeSearch(
 				}
 				if (scope) {
 					if (filtered.sources.length === 0 && !citations?.length) {
-						scopeMisses.push({ id: provider.id, label: provider.label });
+						const miss = {
+							provider,
+							error: new SearchProviderError(provider.id, `no results inside \`${scope.label}\``, 204),
+						};
+						failures.push(miss);
+						scopeMisses.push(miss);
 						continue;
 					}
 					const offScope =
@@ -494,15 +491,16 @@ async function executeSearch(
 
 	if (scope && scopeMisses.length > 0) {
 		// Engines answered, just not inside the requested scope: an empty result, not an error.
-		const searched = scopeMisses.map(miss => miss.label).join(", ");
-		const notes = fallbackNotes(failureDetails(failures), { label: searched });
+		const searched = scopeMisses.map(miss => miss.provider.label).join(", ");
+		const failed = failureDetails(failures.filter(failure => !scopeMisses.some(miss => miss === failure)));
 		const text = [
-			...notes.map(note => `Note: ${note}`),
+			...fallbackNotes(failed, { label: searched }).map(note => `Note: ${note}`),
 			`No results from ${searched} matched \`${scope.label}\`.`,
 		].join("\n");
+		const response: SearchResponse = { provider: scopeMisses[0]!.provider.id, sources: [] };
 		return {
 			content: [{ type: "text" as const, text }],
-			details: { response: { provider: scopeMisses[0]!.id, sources: [] } },
+			details: failed.length > 0 ? { response, failures: failed } : { response },
 		};
 	}
 
@@ -537,6 +535,15 @@ async function executeSearch(
 	};
 }
 
+export interface RunSearchQueryOptions {
+	authStorage?: AuthStorage;
+	modelRegistry?: ModelRegistry;
+	sessionId?: string;
+	sessionModel?: Model<Api>;
+	settings?: Settings;
+	signal?: AbortSignal;
+}
+
 /**
  * Execute a web search query for CLI/testing workflows.
  *
@@ -546,14 +553,7 @@ async function executeSearch(
  */
 export async function runSearchQuery(
 	params: SearchQueryParams,
-	options: {
-		authStorage?: AuthStorage;
-		modelRegistry?: ModelRegistry;
-		sessionId?: string;
-		sessionModel?: Model<Api>;
-		settings?: Settings;
-		signal?: AbortSignal;
-	} = {},
+	options: RunSearchQueryOptions = {},
 ): Promise<{ content: Array<{ type: "text"; text: string }>; details: SearchResultDetails }> {
 	const createdAuthStorage = options.authStorage || options.modelRegistry ? undefined : await discoverAuthStorage();
 	const authStorage = options.authStorage ?? options.modelRegistry?.authStorage ?? createdAuthStorage;
@@ -584,14 +584,25 @@ const plainDescription = prompt.render(webSearchDescription);
  */
 let registryDescription: string | undefined;
 
+/** Approval prompt rows for a search: the query it would send to a provider. */
+function formatSearchApprovalDetails(args: unknown): string[] {
+	const query = (args as Partial<SearchToolParams> | null | undefined)?.query;
+	return [`Query: ${typeof query === "string" ? truncateForPrompt(query) : "(missing)"}`];
+}
+
 /**
  * Web search tool implementation.
  *
  * Supports the configured web model role chain with automatic fallback.
  */
-export class WebSearchTool implements AgentTool<typeof webSearchSchema, SearchResultDetails> {
+export class WebSearchTool implements AgentTool<typeof webSearchSchema, SearchResultDetails>, FileTouchingTool {
 	readonly name = "web_search";
 	readonly approval = "read" as const;
+	readonly formatApprovalDetails = formatSearchApprovalDetails;
+	/** Touches no file: later edits need not wait for the search. */
+	touchedFiles(): readonly string[] {
+		return [];
+	}
 	readonly label = "Web Search";
 	readonly parameters = webSearchSchema;
 	readonly strict = true;
@@ -641,6 +652,7 @@ export const webSearchCustomTool: CustomTool<typeof webSearchSchema, SearchResul
 	parameters: webSearchSchema,
 
 	approval: "read",
+	formatApprovalDetails: formatSearchApprovalDetails,
 	async execute(
 		toolCallId: string,
 		params: SearchToolParams,

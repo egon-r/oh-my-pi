@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed scrolling in long plan reviews and other host prompts so the response buttons remain reachable ([#22029](https://github.com/can1357/oh-my-pi/pull/22029) by [@alphastorm](https://github.com/alphastorm)).
+
+## [19.3.0] - 2026-11-28
+
+### Added
+
+- Shared sessions and HTML exports now display GitLab tool activity.
+- Edit cards in shared sessions and HTML exports now indicate when an edit modifies a sibling Git worktree ([#20823](https://github.com/can1357/oh-my-pi/pull/20823) by [@Quantum-Quasar](https://github.com/Quantum-Quasar)).
+
 ## [19.1.0] - 2026-11-21
 
 ### Added

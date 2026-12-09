@@ -8,40 +8,50 @@ import type { EffectiveExtensionRoots } from "../capability/types";
 import { shouldInlineToolDescriptors } from "../config/inline-tool-descriptors-mode";
 import type { ModelRegistry } from "../config/model-registry";
 import { formatModelString } from "../config/model-resolver";
+import { cfgJudgmentAttemptTimeoutMs } from "../config/model-settings";
 import type { Settings } from "../config/settings";
 import type { CustomTool, CustomToolContext } from "../extensibility/custom-tools/types";
 import { clearPluginRootsAndCaches } from "../discovery/helpers";
 import { CustomToolAdapter } from "../extensibility/custom-tools/wrapper";
-import type { ExtensionRunner, SourceInfo, ToolInfo } from "../extensibility/extensions";
+import type {
+	ExtensionRunner,
+	SourceInfo,
+	ToolApprovalRequestedEvent,
+	ToolApprovalResolvedEvent,
+	ToolInfo,
+} from "../extensibility/extensions";
 import { type EvalPreludeDefinition, evalPreludeSummary } from "../eval/preludes";
 import { isEvalBridgeToolCallable } from "../eval/tool-bridge-policy";
 import { ExtensionToolWrapper } from "../extensibility/extensions/wrapper";
 import {
 	getActiveSkills,
+	isSkillListed,
 	type LoadSkillsResult,
 	loadSkills,
 	type Skill,
 	type SkillWarning,
 	setActiveSkills,
+	withExplicitSkills,
 } from "../extensibility/skills";
-import { type LocalProtocolOptions } from "../internal-urls";
 import { isEvalNamespaceTool } from "../mcp/eval-namespaces";
 import { deduplicateMCPToolsByName, resolveMCPToolAlias } from "../mcp/tool-bridge";
 import { resolveMemoryBackend } from "../memory-backend/resolve";
 import { MEMORY_BACKEND_TOOL_NAMES } from "../memory-backend/tool-names";
-import { invalidateToolSchemaMetadata, type SystemPromptSources } from "@oh-my-pi/pi-tui/status-line/context-usage";
+import { invalidateToolSchemaMetadata, type SystemPromptSources } from "./context-usage";
 import type { MemoryBackendStartOptions, MemoryPromptPreparation } from "../memory-backend/types";
 import { getPerCallModelAdvertisement, type PerCallModelAdvertisement } from "../task/model-approval";
 import type { AgentDefinition } from "../task/types";
 import evalPreludeNoticePrompt from "../prompts/system/eval-prelude-notice.md" with { type: "text" };
-import evalPreludeGuidePrompt from "../prompts/tools/eval-prelude-first-call.md" with { type: "text" };
+import mcpInstructionsNoticePrompt from "../prompts/system/mcp-instructions-notice.md" with { type: "text" };
 import sessionAgentNoticePrompt from "../prompts/system/session-agent-notice.md" with { type: "text" };
 import skillNoticePrompt from "../prompts/system/skill-notice.md" with { type: "text" };
-import toolRosterNoticePrompt from "../prompts/system/tool-roster-notice.md" with { type: "text" };
 import toolCommandMountNoticePrompt from "../prompts/system/tool-command-mount-notice.md" with { type: "text" };
-import { SPECIAL_TOOL_NAMES, specialToolApplies } from "../tools";
-import { isMCPToolName, normalizeToolNames } from "../tools/builtin-names";
+import toolRosterNoticePrompt from "../prompts/system/tool-roster-notice.md" with { type: "text" };
+import evalPreludeGuidePrompt from "../prompts/tools/eval-prelude-first-call.md" with { type: "text" };
+import { type BuildSystemPromptResult, toolReadsSkillUris } from "../system-prompt";
+import { isMCPToolName, normalizeToolNames, presentationOrder } from "../tools/builtin-names";
 import {
+	type ApprovalMode,
 	approvalRestrictions,
 	denyError,
 	resolveApproval,
@@ -52,8 +62,8 @@ import { getApprovalGrants } from "../tools/approval-cache";
 import { wrapToolWithMetaNotice } from "../tools/output-meta";
 import { isFilesystemSourcePath } from "../tools/path-utils";
 import { supportsExternalThinking } from "../tools/think";
-import { ToolAbortError } from "../tools/tool-errors";
-import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
+import { ToolAbortError, ToolError } from "../tools/tool-errors";
+import { checkToolInterception, formatInterceptionDenyReason } from "../tools/tool-interceptor";
 import {
 	isMountableAsToolCommand,
 	listToolCommands,
@@ -61,6 +71,7 @@ import {
 	type ToolCommandState,
 	toolCommandDocsFor,
 	toolCommandEntries,
+	toolCommandHostAvailable,
 } from "../tools/tool-commands";
 import type { EditModeSetting } from "../edit/settings";
 import { resolveEditMode } from "../utils/edit-mode";
@@ -72,15 +83,13 @@ import {
 	PERMISSION_REQUIRED_TOOLS,
 } from "./acp-permission-gate";
 import type { ClientBridge, ClientBridgePermissionOutcome } from "./client-bridge";
-import { type BuildSystemPromptResult, toolReadsSkillUris } from "../system-prompt";
+import { recordToolApprovalRequested, recordToolApprovalResolved } from "./tool-approval-records";
 import { matchModelPattern } from "../utils/model-patterns";
 import { resolveToolWireName } from "../utils/tool-wire-name";
-
 import type { CustomMessage } from "./messages";
 import { SESSION_AGENT_NOTICE_TYPE } from "./queued-messages";
 import type { SessionEntry } from "./session-entries";
 import type { SessionManager } from "./session-manager";
-
 import { cfgDisabledExtensions, cfgSkills, type SkillsSettings } from "../extensibility/settings";
 import {
 	cfgExternalThinking,
@@ -91,12 +100,17 @@ import {
 } from "./settings";
 import { cfgStartupQuiet } from "../modes/settings";
 import {
+	cfgSecurityEnabled,
+	cfgToolInterceptorEnabled,
+	cfgToolInterceptorRules,
 	cfgToolsApproval,
 	cfgToolsApprovalMode,
 	cfgToolsCommandDocs,
 	cfgToolsCommandInline,
 	cfgToolsCommandNotices,
 } from "../tools/settings";
+import type { LocalProtocolOptions } from "../internal-urls";
+import { SPECIAL_TOOL_NAMES, specialToolApplies } from "../tools/special-tools";
 
 /**
  * Registered tools a mode may activate mid-session that `active` leaves out, for {@link Agent.setStandbyTools}:
@@ -120,6 +134,8 @@ export interface SessionToolsHost {
 	clientBridge(): ClientBridge | undefined;
 	agentKind(): "main" | "sub";
 	isDisposed(): boolean;
+	/** Whether `toolName` belongs to an MCP server still in its startup connect (its mount is no mid-session change). */
+	mcpStartupMount(toolName: string): boolean;
 	isStreaming(): boolean;
 	/**
 	 * Aborts once per user steering-message arrival; the ACP permission gate
@@ -197,6 +213,11 @@ interface SessionToolsOptions {
 	/** Creates the private `think` scratchpad tool for runtime setting changes. */
 	createThinkTool?: () => Promise<AgentTool | null>;
 	builtInToolNames?: Iterable<string>;
+	/**
+	 * Whether a native built-in of this name is still available behind a same-name
+	 * extension override; the command transport needs one to run its commands.
+	 */
+	hasNativeTool?: (name: string) => boolean;
 	presentationPinnedToolNames?: ReadonlySet<string>;
 	/** MCP tool names whose current registry entries came from the manager snapshot. */
 	mcpManagerToolNames?: Iterable<string>;
@@ -221,6 +242,7 @@ interface SessionToolsOptions {
 	baseSystemPrompt: string[];
 	systemPromptSources?: SystemPromptSources;
 	skills?: Skill[];
+	explicitSkills?: Skill[];
 	skillWarnings?: SkillWarning[];
 	skillsSettings?: SkillsSettings;
 	skillsReloadable?: boolean;
@@ -307,6 +329,7 @@ export function projectMountedMCPToolCommandGuidance(
 const TOOL_ROSTER_NOTICE_MESSAGE_TYPE = "tool-roster-notice";
 const TOOL_COMMAND_MOUNT_NOTICE_MESSAGE_TYPE = "tool-command-mount-notice";
 const EVAL_PRELUDE_NOTICE_MESSAGE_TYPE = "eval-prelude-notice";
+const MCP_INSTRUCTIONS_NOTICE_MESSAGE_TYPE = "mcp-instructions-notice";
 const EVAL_PRELUDE_GUIDE_MESSAGE_TYPE = "eval-prelude-guide";
 const SKILL_NOTICE_MESSAGE_TYPE = "skill-notice";
 
@@ -362,6 +385,19 @@ interface EvalPreludeNoticeDetails {
 	removed: string[];
 }
 
+/** Server instructions one hidden {@link MCP_INSTRUCTIONS_NOTICE_MESSAGE_TYPE} message announced or withdrew. */
+interface McpInstructionsNoticeDetails {
+	announced: Array<{ server: string; instructions: string }>;
+	removed: string[];
+}
+
+/** Order-independent signature of MCP server instructions, as the prompt's instructions section renders them. */
+function mcpInstructionsSignature(instructions: ReadonlyMap<string, string>): string {
+	const entries: string[] = [];
+	for (const [server, text] of instructions) entries.push(`${server}=${text}`);
+	return entries.sort().join("\u0006");
+}
+
 /** Preludes whose first-call guide one hidden {@link EVAL_PRELUDE_GUIDE_MESSAGE_TYPE} message carries. */
 interface EvalPreludeGuideDetails {
 	names: string[];
@@ -388,6 +424,8 @@ interface SessionAgentNoticeDetails {
 interface PromptSurface {
 	/** Skill-URI hints in `bash`/`read` (mid-session `/skillful` toggles). */
 	skillHintVisible: boolean;
+	/** `find` hints in `grep`/`glob`/`bash` (mid-session `find.enabled: auto` withdrawals after a judge rejection). */
+	findHintVisible: boolean;
 	/** Eval preludes in the system prompt and eval description. */
 	evalPreludes: readonly EvalPreludeDefinition[];
 	/** User-tagged model agents listed in the task description. */
@@ -396,6 +434,12 @@ interface PromptSurface {
 	evalToolNames: readonly string[];
 	/** Per-call model roles the task/eval descriptions advertise (mid-session role edits). */
 	perCallModelAdvertisement: PerCallModelAdvertisement;
+	/** MCP server instructions the system prompt's instructions section renders, by server. */
+	mcpInstructions: ReadonlyMap<string, string>;
+	/** Signature of the mounted MCP route guidance the system prompt renders. */
+	mcpRoutes: string;
+	/** Whether `security://` prompt guidance is enabled (reconciled via `cfgSessionToolGates`). */
+	securityEnabled: boolean;
 }
 
 /**
@@ -429,6 +473,18 @@ interface ToolCommandMountNoticeProjection {
 }
 
 /** Owns tool registration, presentation, prompt rebuilding, skills, and permissions. */
+/**
+ * How `#applyActiveToolsByName` decides whether to rebuild the base system prompt:
+ * - `"implicit"`: rebuild only when `triggerSignature` changed, and freeze if the
+ *   transcript is prefix-bound (background/implicit roster updates ride notices).
+ * - `"on-change"`: rebuild only when `triggerSignature` changed, never freezing
+ *   (explicit settings-gated tool reconciles: skips no-op edits such as raising
+ *   `task.maxRecursionDepth` at depth 0, while still rebuilding when a tool was
+ *   added/removed or a live tool description/wire name changed).
+ * - `"force"`: always rebuild even when `triggerSignature` matches, never freezing.
+ */
+type PromptRefreshMode = "implicit" | "on-change" | "force";
+
 export class SessionTools {
 	readonly #host: SessionToolsHost;
 	#autoApprove: boolean;
@@ -439,6 +495,7 @@ export class SessionTools {
 	/** An MCP refresh landed while vibe narrowed the active set; vibe exit activates its manager tools. */
 	#vibeDeferredMcpRefresh = false;
 	#builtInToolNames: Set<string>;
+	#hasNativeTool: SessionToolsOptions["hasNativeTool"];
 	#rpcHostToolNames = new Set<string>();
 	#mcpManagerToolNames = new Set<string>();
 	#extensionMcpTools = new Map<string, AgentTool>();
@@ -496,10 +553,14 @@ export class SessionTools {
 	/** The latest per-turn override and the base its hook was given; kept after the turn ends. */
 	#lastTurnSystemPromptOverride: { prompt: string[]; base: string[] } | undefined;
 	#lastAppliedToolSignature: string | undefined;
+	/** Tool signature matching the startup `baseSystemPrompt`, used by no-op reconciles before the first commit. */
+	#initialToolSignature: string | undefined;
 	/** Roster {@link #baseSystemPrompt} rendered; captured only for prefix-bound models. */
 	#basePromptRoster: PromptRoster | undefined;
 	/** A frozen roster change is held out of {@link #baseSystemPrompt}, riding notices instead. */
 	#promptRosterHeld = false;
+	/** A tool-surface apply committed since {@link takeStepNotices} last looked. */
+	#stepNoticesDue = false;
 	/** Full enabled set, including tools demoted from the model-visible surface. */
 	#enabledToolNames = new Set<string>();
 	/** Enabled MCP tools presented only as eval namespace methods: neither top-level nor a tool command. */
@@ -563,6 +624,12 @@ export class SessionTools {
 	#skillWarnings: SkillWarning[];
 	#skillsSettings: SkillsSettings | undefined;
 	#skillsReloadable: boolean;
+	/** Explicit `skillPaths` skills, re-added to every discovery so a reload keeps them. */
+	#explicitSkills: Skill[];
+	/** Skill names extensions hid from the listing (`ctx.hideSkill`); replaced, never mutated, on change. */
+	#hiddenSkillNames: ReadonlySet<string> = new Set();
+	/** {@link #hiddenSkillNames} as the last committed system prompt rendered it. */
+	#promptHiddenSkillNames: ReadonlySet<string> = this.#hiddenSkillNames;
 	/** The skill rediscovery in flight, shared by concurrent misses (see {@link shareSkillRediscovery}). */
 	#skillsRediscovery: Promise<readonly Skill[]> | undefined;
 	/** Earliest time (ms since epoch) a name no loaded skill owns may start another rediscovery. */
@@ -586,6 +653,7 @@ export class SessionTools {
 		this.#createVibeTools = options.createVibeTools;
 		this.#createThinkTool = options.createThinkTool;
 		this.#builtInToolNames = new Set(options.builtInToolNames ?? []);
+		this.#hasNativeTool = options.hasNativeTool;
 		this.#mcpManagerToolNames = new Set(options.mcpManagerToolNames ?? []);
 		if (options.mcpManagerToolNames === undefined) {
 			for (const name of this.#toolRegistry.keys()) {
@@ -622,6 +690,7 @@ export class SessionTools {
 		this.#skillWarnings = options.skillWarnings ?? [];
 		this.#skillsSettings = options.skillsSettings;
 		this.#skillsReloadable = options.skillsReloadable ?? true;
+		this.#explicitSkills = options.explicitSkills ?? [];
 		// Seed from the construction slate (top-level tools plus tool command mounts).
 		// Left empty, getEnabledToolNames() falls back to live agent.state.tools,
 		// so an early reconcile (think after the startup model resolution)
@@ -639,6 +708,25 @@ export class SessionTools {
 		this.#promptModelKey = this.#currentPromptModelKey();
 		this.#promptInlineDescriptors = this.#currentInlineDescriptors();
 		this.#promptTemplate = this.#currentPromptTemplate();
+		this.captureInitialToolSignature();
+	}
+
+	/**
+	 * Snapshots the startup tool signature once host closures referencing the session
+	 * have bound. No-op `reconcileBuiltinTools` calls before the first commit compare
+	 * against this baseline so they do not trigger a redundant prompt rebuild.
+	 */
+	captureInitialToolSignature(): void {
+		if (this.#lastAppliedToolSignature !== undefined) return;
+		const initialMountedTools = [...(this.#toolCommands?.mountedNames ?? [])].flatMap(name => {
+			const tool = this.#toolRegistry.get(name);
+			return tool ? [tool] : [];
+		});
+		this.#initialToolSignature = this.#computeAppliedToolSignature(
+			this.#host.agent.state.tools.map(tool => tool.name),
+			this.#host.agent.state.tools,
+			initialMountedTools,
+		);
 	}
 
 	/** Mutable registry shared with controller hosts that inspect available tools. */
@@ -710,6 +798,37 @@ export class SessionTools {
 		return this.#promptSkills;
 	}
 
+	/** Skill names extensions hid from the `<skills>` listing and skill notices; still loadable. */
+	get hiddenSkillNames(): ReadonlySet<string> {
+		return this.#hiddenSkillNames;
+	}
+
+	/**
+	 * Hides (or shows again) skill `name` in the `<skills>` listing and skill notices, for this session
+	 * only. Before the first message the system prompt is rebuilt at once; mid-session the prompt stays
+	 * byte-stable until its next rebuild, and a skill shown again is announced by the skill notice.
+	 */
+	setSkillHidden(name: string, hidden: boolean): Promise<void> {
+		return this.runToolRegistryMutation(async () => {
+			if (this.#hiddenSkillNames.has(name) === hidden) return;
+			const next = new Set(this.#hiddenSkillNames);
+			if (hidden) next.add(name);
+			else next.delete(name);
+			this.#hiddenSkillNames = next;
+			if (this.#host.agent.state.messages.length === 0) await this.refreshBaseSystemPrompt();
+		});
+	}
+
+	/**
+	 * Forgets every skill hidden in the previous logical session (`/new`, session switch, tree navigation).
+	 * The prompt's snapshot is left alone: a path that rebuilds the prompt syncs it, and one that does not
+	 * (a branch) announces the re-shown skills through the skill notice.
+	 */
+	clearHiddenSkills(): void {
+		if (this.#hiddenSkillNames.size === 0) return;
+		this.#hiddenSkillNames = new Set();
+	}
+
 	/** Whether {@link refreshSkills} rediscovers the list; false when it was fixed at creation (a subagent's). */
 	get skillsReloadable(): boolean {
 		return this.#skillsReloadable;
@@ -751,8 +870,10 @@ export class SessionTools {
 	/**
 	 * Discovers this session's skills again and adopts them when they differ from the list (a skill
 	 * added, or one removed, which a stale-skill miss joining this pass must see gone); otherwise the
-	 * list, the prompt and the process snapshot stay as they were. The process snapshot follows only
-	 * while it is this session's list, so another session's stays published.
+	 * list and the process snapshot stay as they were. The base prompt is not rebuilt here: a rebuild
+	 * re-reads rules and context files, and a read-only miss must not invalidate the prompt cache.
+	 * The process snapshot follows only while it is this session's list, so another session's stays
+	 * published.
 	 */
 	#adoptNewSkills(): Promise<readonly Skill[]> {
 		return this.runToolRegistryMutation(async () => {
@@ -771,7 +892,6 @@ export class SessionTools {
 			this.#skillWarnings = discovered.warnings;
 			this.#skillsSettings = skillsSettings;
 			if (published) setActiveSkills(this.#skills);
-			await this.refreshBaseSystemPrompt();
 			this.#host.notifyCommandMetadataChanged();
 			return this.#skills;
 		});
@@ -786,7 +906,10 @@ export class SessionTools {
 			disabledExtensions: cfgDisabledExtensions.get(this.#host.settings),
 			extensionRoots: this.#host.effectiveExtensionRoots(),
 		});
-		return { discovered, skillsSettings };
+		return {
+			discovered: { ...discovered, skills: withExplicitSkills(discovered.skills, this.#explicitSkills) },
+			skillsSettings,
+		};
 	}
 
 	/** Diagnostics produced while loading the current skills. */
@@ -810,6 +933,16 @@ export class SessionTools {
 	 */
 	get skillHintVisible(): boolean {
 		return (this.#promptSurfaceScope.getStore() ?? this.#promptSurface).skillHintVisible;
+	}
+
+	/**
+	 * Whether `grep`/`glob`/`bash` descriptions point at `find` (see
+	 * {@link #promptSurface}); the candidate inside a rebuild frame. Withdrawing
+	 * `find` from a prefix-bound transcript leaves these descriptions as the
+	 * bound prefix rendered them until a rebuild absorbs the change.
+	 */
+	get findHintVisible(): boolean {
+		return (this.#promptSurfaceScope.getStore() ?? this.#promptSurface).findHintVisible;
 	}
 
 	/**
@@ -848,6 +981,7 @@ export class SessionTools {
 	#derivePromptSurface(): PromptSurface {
 		return {
 			skillHintVisible: cfgSkillful.get(this.#host.settings) === true && this.#promptSkills.length > 0,
+			findHintVisible: this.getEnabledToolNames().includes("find"),
 			evalPreludes: this.#host.evalPreludes(),
 			sessionAgents: this.#host.sessionAgents(),
 			// Eval-bound tools stay callable by name; their namespaces advertise them.
@@ -857,7 +991,24 @@ export class SessionTools {
 				this.#host.model(),
 				this.#host.modelRegistry,
 			),
+			// A copy: the committed snapshot must not follow a source that mutates its map.
+			mcpInstructions: new Map(this.#getMcpServerInstructions?.()),
+			mcpRoutes: this.#mountedMCPRouteSignature(),
+			securityEnabled: cfgSecurityEnabled.get(this.#host.settings) === true,
 		};
+	}
+
+	/** The bounded mounted-MCP projection the route guidance renders: labels, command names, omission flag. */
+	#mountedMCPRouteSignature(): string {
+		const projection = projectMountedMCPToolCommandGuidance(
+			collectMountedMCPToolRoutes(this.#toolCommands ? listToolCommands(this.#toolCommands) : []),
+		);
+		return (
+			JSON.stringify({
+				mappings: projection.mappings.map(mapping => [mapping.label, mapping.path] as const),
+				hasOmittedMappings: projection.hasOmittedMappings,
+			}) ?? "{}"
+		);
 	}
 	/** Drops cached per-session ACP `allow_always`/`reject_always` decisions. */
 	clearAcpPermissionDecisions(): void {
@@ -894,7 +1045,9 @@ export class SessionTools {
 
 	/** Tool command state while the active `bash` tool runs the commands; undefined while tools present top-level. */
 	get activeToolCommands(): ToolCommandState | undefined {
-		if (!this.#toolCommands || !this.#builtInToolNames.has("bash")) return undefined;
+		if (!this.#toolCommands || !toolCommandHostAvailable(this.#builtInToolNames, this.#hasNativeTool)) {
+			return undefined;
+		}
 		return this.getActiveToolNames().includes("bash") ? this.#toolCommands : undefined;
 	}
 
@@ -1066,7 +1219,24 @@ export class SessionTools {
 				scope: "temporary",
 				origin: "top-level",
 			};
-			const info: ToolInfo = { name, description: tool.description, parameters: tool.parameters, sourceInfo };
+			const info: ToolInfo = {
+				name,
+				// Lazy: some descriptions are rendered on read (eval); listing tools must not pay for that.
+				get description() {
+					return tool.description;
+				},
+				// `ToolInfo` is public and mutable: an assignment replaces the getter with a plain value.
+				set description(value) {
+					Object.defineProperty(this, "description", {
+						value,
+						writable: true,
+						enumerable: true,
+						configurable: true,
+					});
+				},
+				parameters: tool.parameters,
+				sourceInfo,
+			};
 			// MCP-backed tools (MCPTool and its adapters) carry the
 			// server, original name and read-only annotation; expose them so
 			// extensions can act on the hint the runtime already keeps.
@@ -1253,29 +1423,29 @@ export class SessionTools {
 					const restrictions = approvalRestrictions(this.#host.settings, this.#host.sessionManager.getCwd());
 					// A restricted call is approved per call: a remembered ACP answer never covers it.
 					let cacheable = restrictedFolderReason(target, args, restrictions) === undefined;
+					const explicitAutoApprove = this.#isExplicitAutoApproveMode();
+					const { approvalMode, userPolicies } = resolveApprovalFromContext({
+						autoApprove: this.#autoApprove,
+						settings: this.#host.settings,
+					});
+					const mode = approvalMode === "yolo" && !explicitAutoApprove ? "always-ask" : approvalMode;
+					const acpResolved = resolveApproval(
+						target,
+						isRecord(args) ? { ...args } : args,
+						mode,
+						userPolicies,
+						getApprovalGrants(this.#host.settings.getAgentDir(), this.#host.sessionManager.getSessionId()),
+						restrictions,
+						ctx,
+					);
+					if (acpResolved.policy === "deny") throw denyError(acpResolved, target.name);
 					if (target.name === "bash") {
-						const explicitAutoApprove = this.#isExplicitAutoApproveMode();
-						const { approvalMode, userPolicies } = resolveApprovalFromContext({
-							autoApprove: this.#autoApprove,
-							settings: this.#host.settings,
-						});
-						const mode = approvalMode === "yolo" && !explicitAutoApprove ? "always-ask" : approvalMode;
-						const resolved = resolveApproval(
-							target,
-							args,
-							mode,
-							userPolicies,
-							getApprovalGrants(this.#host.settings.getAgentDir(), this.#host.sessionManager.getSessionId()),
-							restrictions,
-							ctx,
-						);
-						if (resolved.policy === "deny") throw denyError(resolved, target.name);
-						if (resolved.policy === "allow") {
+						if (acpResolved.policy === "allow") {
 							return await target.execute(toolCallId, args as never, signal, onUpdate, ctx as never);
 						}
 						// A prompt forced by a critical command or an explicit pattern
 						// remains per-call, even after the client selects Always allow.
-						cacheable = !resolved.override;
+						cacheable = !acpResolved.override;
 					}
 					const permissionIntent = getPermissionIntent(target.name, args);
 					if (!permissionIntent) {
@@ -1293,14 +1463,44 @@ export class SessionTools {
 						: undefined;
 					// Short-circuit on persisted decisions.
 					const persisted = cacheable ? this.#acpPermissionDecisions.get(permissionIntent.cacheKey) : undefined;
-					if (persisted === "allow_always") {
-						return await target.execute(toolCallId, args as never, signal, onUpdate, approvedCtx);
-					}
 					if (persisted === "reject_always") {
 						throw new ToolError(`Tool call rejected by user (preference)`);
 					}
 					if (signal?.aborted) {
 						throw new ToolAbortError("Permission request cancelled");
+					}
+					if (cfgToolInterceptorEnabled.get(this.#host.settings)) {
+						const aliases = [acpResolved.policyKey, target.customWireName].filter(
+							(alias): alias is string => typeof alias === "string" && alias.length > 0 && alias !== target.name,
+						);
+						const interception = await untilAborted(signal, () =>
+							checkToolInterception(target.name, args, {
+								availableTools: ctx?.toolNames ?? this.getActiveToolNames(),
+								toolAliases: aliases,
+								policy: persisted === "allow_always" ? "allow" : "prompt",
+								rules: cfgToolInterceptorRules.get(this.#host.settings),
+								judge: () => this.#host.extensionRunner()?.getJudge("tool-interceptor", this.#host.settings),
+								timeoutMs: cfgJudgmentAttemptTimeoutMs.get(this.#host.settings),
+								warnScope: this.#host.settings,
+								signal,
+							}),
+						);
+						if (interception.block) {
+							throw denyError(
+								{
+									policy: "deny",
+									tier: acpResolved.tier,
+									override: true,
+									source: "tool",
+									reason: formatInterceptionDenyReason(interception),
+									...(acpResolved.policyKey ? { policyKey: acpResolved.policyKey } : {}),
+								},
+								target.name,
+							);
+						}
+					}
+					if (persisted === "allow_always") {
+						return await target.execute(toolCallId, args as never, signal, onUpdate, approvedCtx);
 					}
 					type PermissionRaceResult =
 						| { kind: "permission"; outcome: ClientBridgePermissionOutcome }
@@ -1397,67 +1597,81 @@ export class SessionTools {
 					} else {
 						arrivalSignal.addEventListener("abort", onArrival);
 					}
-					let raced: PermissionRaceResult;
+					const settleApproval = await this.#announceAcpApproval(
+						toolCallId,
+						target.name,
+						mode,
+						acpResolved.reason,
+						permissionIntent.title,
+						ctx,
+					);
 					try {
-						raced = await this.#host.waitForUser(() => {
-							const permissionPromise = bridge.requestPermission!(
-								{
-									toolCallId,
-									toolName: target.name,
-									title: permissionIntent.title,
-									...(target.name === "bash" ? { kind: "execute" } : {}),
-									status: "pending",
-									rawInput: args,
-									...(commandContent ? { content: commandContent } : {}),
-									locations: extractPermissionLocations(
-										args,
-										this.#host.sessionManager.getCwd(),
-										permissionIntent.paths,
-									),
-								},
-								PERMISSION_OPTIONS,
-								signal,
-								// The bridge cancels its pending wire dialog when the
-								// steer wins; the gate's own race above classifies the
-								// outcome either way. The derived signal keeps the wire
-								// cancel on user steering only — an agent-authored or
-								// IRC steer that aborted the loop signal leaves the
-								// client's dialog open.
-								userSteering.signal,
-							).then(outcome => ({ kind: "permission" as const, outcome }));
-							return Promise.race([permissionPromise, abortPromise, steerPromise]);
-						});
-					} finally {
-						signal?.removeEventListener("abort", onAbort);
-						steeringSignal.removeEventListener("abort", onLoopSteer);
-						arrivalSignal.removeEventListener("abort", onArrival);
-						// The dialog is over; its park window can no longer
-						// read. Idempotent when a supersede's drain already
-						// released it.
-						this.#host.steeringArrivalRelease(arrivalParkSeq);
+						let raced: PermissionRaceResult;
+						try {
+							raced = await this.#host.waitForUser(() => {
+								const permissionPromise = bridge.requestPermission!(
+									{
+										toolCallId,
+										toolName: target.name,
+										title: permissionIntent.title,
+										...(target.name === "bash" ? { kind: "execute" } : {}),
+										status: "pending",
+										rawInput: args,
+										...(commandContent ? { content: commandContent } : {}),
+										locations: extractPermissionLocations(
+											args,
+											this.#host.sessionManager.getCwd(),
+											permissionIntent.paths,
+										),
+									},
+									PERMISSION_OPTIONS,
+									signal,
+									// The bridge cancels its pending wire dialog when the
+									// steer wins; the gate's own race above classifies the
+									// outcome either way. The derived signal keeps the wire
+									// cancel on user steering only — an agent-authored or
+									// IRC steer that aborted the loop signal leaves the
+									// client's dialog open.
+									userSteering.signal,
+								).then(outcome => ({ kind: "permission" as const, outcome }));
+								return Promise.race([permissionPromise, abortPromise, steerPromise]);
+							});
+						} finally {
+							signal?.removeEventListener("abort", onAbort);
+							steeringSignal.removeEventListener("abort", onLoopSteer);
+							arrivalSignal.removeEventListener("abort", onArrival);
+							// The dialog is over; its park window can no longer
+							// read. Idempotent when a supersede's drain already
+							// released it.
+							this.#host.steeringArrivalRelease(arrivalParkSeq);
+						}
+						if (raced.kind === "steered") {
+							throw new ToolAbortError("Permission request superseded by user steering");
+						}
+						if (raced.kind === "aborted" || signal?.aborted) {
+							throw new ToolAbortError("Permission request cancelled");
+						}
+						const outcome = raced.outcome;
+						if (outcome.outcome === "cancelled") {
+							throw new ToolAbortError("Permission request cancelled");
+						}
+						const selectedOption = PERMISSION_OPTIONS_BY_ID.get(outcome.optionId);
+						if (!selectedOption) {
+							throw new ToolError(`Tool permission response used unknown option ID: ${outcome.optionId}`);
+						}
+						if (cacheable && selectedOption.kind === "allow_always") {
+							this.#acpPermissionDecisions.set(permissionIntent.cacheKey, "allow_always");
+						} else if (cacheable && selectedOption.kind === "reject_always") {
+							this.#acpPermissionDecisions.set(permissionIntent.cacheKey, "reject_always");
+						}
+						if (selectedOption.kind === "reject_once" || selectedOption.kind === "reject_always") {
+							throw new ToolError(`Tool call rejected by user (${target.name})`);
+						}
+					} catch (error) {
+						await settleApproval(false, error instanceof Error ? error.message : String(error));
+						throw error;
 					}
-					if (raced.kind === "steered") {
-						throw new ToolAbortError("Permission request superseded by user steering");
-					}
-					if (raced.kind === "aborted" || signal?.aborted) {
-						throw new ToolAbortError("Permission request cancelled");
-					}
-					const outcome = raced.outcome;
-					if (outcome.outcome === "cancelled") {
-						throw new ToolAbortError("Permission request cancelled");
-					}
-					const selectedOption = PERMISSION_OPTIONS_BY_ID.get(outcome.optionId);
-					if (!selectedOption) {
-						throw new ToolError(`Tool permission response used unknown option ID: ${outcome.optionId}`);
-					}
-					if (cacheable && selectedOption.kind === "allow_always") {
-						this.#acpPermissionDecisions.set(permissionIntent.cacheKey, "allow_always");
-					} else if (cacheable && selectedOption.kind === "reject_always") {
-						this.#acpPermissionDecisions.set(permissionIntent.cacheKey, "reject_always");
-					}
-					if (selectedOption.kind === "reject_once" || selectedOption.kind === "reject_always") {
-						throw new ToolError(`Tool call rejected by user (${target.name})`);
-					}
+					await settleApproval(true);
 					return await target.execute(toolCallId, args as never, signal, onUpdate, approvedCtx);
 				};
 			},
@@ -1472,15 +1686,97 @@ export class SessionTools {
 		);
 	}
 
+	/**
+	 * Records an ACP permission wait in the session journal and reports it to extensions as
+	 * `tool_approval_requested`, returning the reporter for its resolution, so journal readers and
+	 * status/hook extensions see the wait the same way they see the interactive gate in
+	 * `ExtensionToolWrapper`. The requested record is on disk before this returns, so before the
+	 * client's dialog opens; journal reasons are redacted like the interactive gate's. Neither event
+	 * emission is awaited: a handler that holds its turn must not delay the client's dialog or the
+	 * approved call. The runner's per-extension delivery order still hands each extension the
+	 * resolution after the request. The ACP client owns the dialog, so the event is not `answerable`
+	 * and its prompt is the client's title.
+	 */
+	async #announceAcpApproval(
+		toolCallId: string,
+		toolName: string,
+		approvalMode: ApprovalMode,
+		reason: string | undefined,
+		title: string,
+		ctx: AgentToolContext | undefined,
+	): Promise<(approved: boolean, reason?: string) => Promise<void>> {
+		const records = this.#host.sessionManager;
+		const secrets = ctx?.toolSecrets;
+		const requestedReason = reason === undefined ? undefined : (secrets?.sanitizeText(reason) ?? reason);
+		await recordToolApprovalRequested(records, {
+			toolCallId,
+			...(ctx?.parentToolCallId !== undefined && { parentToolCallId: ctx.parentToolCallId }),
+			toolName,
+			approvalMode,
+			...(requestedReason ? { reason: requestedReason } : {}),
+		});
+		const recordResolved = async (approved: boolean, resolvedReason: string | undefined): Promise<void> => {
+			const journalReason =
+				resolvedReason === undefined ? undefined : (secrets?.sanitizeText(resolvedReason) ?? resolvedReason);
+			await recordToolApprovalResolved(records, {
+				toolCallId,
+				toolName,
+				approved,
+				...(journalReason ? { reason: journalReason } : {}),
+				by: "local",
+			});
+		};
+		const runner = this.#host.extensionRunner();
+		if (!runner?.hasHandlers("tool_approval_requested") && !runner?.hasHandlers("tool_approval_resolved")) {
+			return recordResolved;
+		}
+		const sessionId = this.#host.sessionManager.getSessionId();
+		const approvalId = crypto.randomUUID();
+		const report = (event: ToolApprovalRequestedEvent | ToolApprovalResolvedEvent): void => {
+			runner.emit(event).catch(error => {
+				logger.warn("Failed to emit ACP approval event", { type: event.type, toolCallId, error: String(error) });
+			});
+		};
+		report({
+			type: "tool_approval_requested",
+			sessionId,
+			approvalId,
+			toolCallId,
+			toolName,
+			...(reason ? { reason } : {}),
+			approvalMode,
+			prompt: { full: title, compact: title },
+			safetyChecks: false,
+			answerable: false,
+		});
+		return async (approved, resolvedReason) => {
+			report({
+				type: "tool_approval_resolved",
+				sessionId,
+				approvalId,
+				toolCallId,
+				toolName,
+				approved,
+				...(resolvedReason ? { reason: resolvedReason } : {}),
+				by: "local",
+			});
+			await recordResolved(approved, resolvedReason);
+		};
+	}
+
 	/** Applies an enabled tool set and reconciles its tool command partition. */
 	applyActiveToolsByName(toolNames: string[], forcePromptRefresh = false, signal?: AbortSignal): Promise<void> {
 		return this.runToolRegistryMutation(
-			() => this.#applyActiveToolsByName(toolNames, forcePromptRefresh, signal),
+			() => this.#applyActiveToolsByName(toolNames, forcePromptRefresh ? "force" : "implicit", signal),
 			signal,
 		);
 	}
 
-	async #applyActiveToolsByName(toolNames: string[], forcePromptRefresh = false, signal?: AbortSignal): Promise<void> {
+	async #applyActiveToolsByName(
+		toolNames: string[],
+		refreshMode: PromptRefreshMode = "implicit",
+		signal?: AbortSignal,
+	): Promise<void> {
 		signal?.throwIfAborted();
 		// Special tools are never selected: their presentation follows the command
 		// transport and whether each has something to act on.
@@ -1493,15 +1789,16 @@ export class SessionTools {
 			const goalRegistration = this.#ensureGoalRegistered?.();
 			if (goalRegistration) await untilAborted(signal, goalRegistration);
 		}
-		const selectedTools = toolNames.flatMap(name => {
+		const selectedTools = presentationOrder(toolNames, this.#builtInToolNames).flatMap(name => {
 			const tool = this.#toolRegistry.get(name);
 			return tool ? [{ name, tool }] : [];
 		});
-		// Tool commands run inside the built-in `bash` tool: mounting engages only
-		// while it is enabled, and every mountable tool presents top-level otherwise.
+		// Tool commands run inside the `bash` tool: mounting engages only while it
+		// is enabled and a tool that can run them is still there; every mountable
+		// tool presents top-level otherwise.
 		const commandTransportActive =
 			this.#toolCommands !== undefined &&
-			this.#builtInToolNames.has("bash") &&
+			toolCommandHostAvailable(this.#builtInToolNames, this.#hasNativeTool) &&
 			selectedTools.some(({ name }) => name === "bash");
 		const isPresentationPinned = (name: string): boolean =>
 			this.#presentationPinnedToolNames?.has(name) === true || this.#runtimeSelectedToolNames?.has(name) === true;
@@ -1557,6 +1854,8 @@ export class SessionTools {
 		let implicitRebuildSignature: string | undefined;
 		let rebuiltToolCommandCatalogNames: readonly string[] | undefined;
 		let candidateSurface: PromptSurface | undefined;
+		/** Live MCP instructions or routes differ from the committed prompt's and ride notices instead. */
+		let mcpHeld = false;
 		try {
 			if (this.#rebuildSystemPrompt) {
 				// Local alias: closures below cannot observe the field narrowing.
@@ -1578,21 +1877,35 @@ export class SessionTools {
 				// Eval-prelude, eval tool-name, model-mention and per-call-model advertisement
 				// changes alone never trigger a rebuild: they ride their hidden notices. The trigger keeps
 				// the committed sets; a rebuild caused by anything else absorbs the
-				// live ones.
+				// live ones. MCP server instructions and mounted routes do the same once the
+				// conversation has started; before that the prompt advertises them.
+				const conversationStarted = this.#host.agent.state.messages.length > 0;
 				const triggerSignature = computeSignature({
 					...candidate,
 					evalPreludes: this.#promptSurface.evalPreludes,
 					sessionAgents: this.#promptSurface.sessionAgents,
 					evalToolNames: this.#promptSurface.evalToolNames,
 					perCallModelAdvertisement: this.#promptSurface.perCallModelAdvertisement,
+					...(conversationStarted && {
+						mcpInstructions: this.#promptSurface.mcpInstructions,
+						mcpRoutes: this.#promptSurface.mcpRoutes,
+					}),
 				});
+				mcpHeld =
+					conversationStarted &&
+					(candidate.mcpRoutes !== this.#promptSurface.mcpRoutes ||
+						mcpInstructionsSignature(candidate.mcpInstructions) !==
+							mcpInstructionsSignature(this.#promptSurface.mcpInstructions));
+				const baselineSignature =
+					refreshMode === "on-change"
+						? (this.#lastAppliedToolSignature ?? this.#initialToolSignature)
+						: this.#lastAppliedToolSignature;
+				const signatureChanged = triggerSignature !== baselineSignature;
 				const freezeImplicitPromptRefresh =
-					!forcePromptRefresh &&
-					triggerSignature !== this.#lastAppliedToolSignature &&
-					this.#implicitRebuildBinding() === "frozen";
+					refreshMode === "implicit" && signatureChanged && this.#implicitRebuildBinding() === "frozen";
 				if (freezeImplicitPromptRefresh) {
 					frozenSignature = triggerSignature;
-				} else if (forcePromptRefresh || triggerSignature !== this.#lastAppliedToolSignature) {
+				} else if (refreshMode === "force" || signatureChanged) {
 					const signature = computeSignature(candidate);
 					const built = await untilAborted(
 						signal,
@@ -1602,7 +1915,7 @@ export class SessionTools {
 					);
 					rebuiltSystemPrompt = built.systemPrompt;
 					rebuiltSources = built.sources;
-					if (!forcePromptRefresh) implicitRebuildSignature = triggerSignature;
+					if (refreshMode === "implicit") implicitRebuildSignature = triggerSignature;
 					rebuiltSignature = signature;
 					rebuiltToolCommandCatalogNames = built.toolCommandCatalogNames;
 					candidateSurface = candidate;
@@ -1661,6 +1974,7 @@ export class SessionTools {
 			this.#lastAppliedToolSignature = rebuiltSignature;
 			this.#recordPromptRoster(validToolNames);
 			this.#promptModelKey = this.#currentPromptModelKey();
+			this.#promptHiddenSkillNames = this.#hiddenSkillNames;
 			this.#promptInlineDescriptors = this.#currentInlineDescriptors();
 			this.#promptTemplate = this.#currentPromptTemplate();
 			this.#setBasePromptToolCommandNames(rebuiltToolCommandCatalogNames);
@@ -1676,7 +1990,21 @@ export class SessionTools {
 			this.#notifyToolRosterDelta(previousActiveToolNames, validToolNames);
 			this.#lastAppliedToolSignature = frozenSignature;
 			this.#promptRosterHeld = true;
+		} else {
+			if (refreshMode === "on-change" && this.#lastAppliedToolSignature === undefined && this.#rebuildSystemPrompt) {
+				// A no-op explicit reconcile matched the startup signature; adopt it and the
+				// startup roster so later implicit changes on a prefix-bound transcript freeze
+				// rather than treating the prompt as unbound.
+				this.#lastAppliedToolSignature = this.#initialToolSignature;
+				this.#recordPromptRoster(validToolNames);
+			}
+			if (mcpHeld) {
+				// The base keeps the MCP state it rendered; a forced rebuild of a prefix-bound
+				// prompt re-renders its committed roster first (see #prepareHeldRosterPrompt).
+				this.#promptRosterHeld = true;
+			}
 		}
+		this.#stepNoticesDue = true;
 	}
 
 	#setMountedNames(names: Iterable<string>): void {
@@ -1773,6 +2101,11 @@ export class SessionTools {
 		}
 	}
 
+	/** Called when a run ends: a capture no reply consumed was never sent (a model-call gate refused it) and binds nothing. */
+	releaseCapturedPrompt(): void {
+		this.#capturedPromptDigest = undefined;
+	}
+
 	/**
 	 * Called just before a primary reply is appended to the branch: records the
 	 * digest of the prompt it was produced under when it differs from the
@@ -1798,20 +2131,21 @@ export class SessionTools {
 	/**
 	 * What an implicit prompt rebuild must keep when the model binds signed
 	 * thinking to its prompt prefix. `"free"`: no prompt is committed yet, the
-	 * model does not bind, or the transcript holds no reply. `"frozen"`: the
-	 * transcript may be bound to the current prompt. Otherwise the newest reply is
-	 * the restored one and no primary model call has run: a resumed process builds
-	 * its base prompt before tools that register late (extension tools, MCP
-	 * servers), so a rebuild may commit only when it reproduces the prompt the
-	 * transcript was sent with. A transcript restored without a recorded digest,
-	 * or switched in later, stays frozen.
+	 * model does not bind, or the transcript holds no reply and no primary call
+	 * is in flight. `"frozen"`: the transcript may be bound to the current
+	 * prompt, including while the first primary call that captured it awaits its
+	 * reply. Otherwise the newest reply is the restored one and no primary model
+	 * call has run: a resumed process builds its base prompt before tools that
+	 * register late (extension tools, MCP servers), so a rebuild may commit only
+	 * when it reproduces the prompt the transcript was sent with. A transcript
+	 * restored without a recorded digest, or switched in later, stays frozen.
 	 */
 	#implicitRebuildBinding(): "free" | "frozen" | { promptDigest: string } {
 		if (this.#lastAppliedToolSignature === undefined || this.#host.model()?.thinking?.prefixBinding !== true) {
 			return "free";
 		}
 		const latest = this.#latestReply();
-		if (latest === undefined) return "free";
+		if (latest === undefined) return this.#capturedPromptDigest === undefined ? "free" : "frozen";
 		return latest === this.#restoredTranscript?.reply ? this.#restoredTranscript : "frozen";
 	}
 
@@ -1900,9 +2234,13 @@ export class SessionTools {
 			removedNames,
 		);
 		if (cfgStartupQuiet.get(this.#host.settings) || !cfgToolsCommandNotices.get(this.#host.settings)) return;
+		// The startup connect reports its servers itself ("MCP finished …"): their first mounts are no change to announce.
+		const shownAdded = addedNames.filter(name => !this.#host.mcpStartupMount(name));
+		const shownRemoved = removedNames.filter(name => !this.#host.mcpStartupMount(name));
+		if (shownAdded.length === 0 && shownRemoved.length === 0) return;
 		const parts: string[] = [];
-		if (addedNames.length > 0) parts.push(`added ${addedNames.join(", ")}`);
-		if (removedNames.length > 0) parts.push(`removed ${removedNames.join(", ")}`);
+		if (shownAdded.length > 0) parts.push(`added ${shownAdded.join(", ")}`);
+		if (shownRemoved.length > 0) parts.push(`removed ${shownRemoved.join(", ")}`);
 		this.#host.emitNotice("info", `Tool commands: ${parts.join("; ")}`, "toolCommands");
 	}
 
@@ -1997,7 +2335,7 @@ export class SessionTools {
 	/**
 	 * Builds the hidden notice reconciling the eval preludes the model knows with
 	 * the live set. Delivered with the next user prompt instead of rebuilding the
-	 * system prompt, so a mid-session toggle (`/computer on`) keeps the provider
+	 * system prompt, so toggling `/computer` mid-session keeps the provider
 	 * cache prefix intact.
 	 *
 	 * Known preludes are the committed base snapshot, then every prelude notice
@@ -2050,6 +2388,67 @@ export class SessionTools {
 			display: false,
 			timestamp: Date.now(),
 		};
+	}
+
+	/**
+	 * Builds the hidden notice of MCP server instructions the live servers send that the
+	 * model has not seen: new or changed instructions in full, and servers whose
+	 * instructions were withdrawn. Mid-session the system prompt's instructions section
+	 * stays byte-stable, so a server mounted or reconnected after the conversation
+	 * started is announced here. Known instructions are the committed base snapshot,
+	 * then every such notice still in context, applied in order, as in
+	 * {@link takeEvalPreludeNotice}.
+	 */
+	takeMcpInstructionsNotice(): CustomMessage<McpInstructionsNoticeDetails> | undefined {
+		const known = new Map(this.#promptSurface.mcpInstructions);
+		for (const message of this.#host.agent.state.messages) {
+			if (message.role !== "custom" || message.customType !== MCP_INSTRUCTIONS_NOTICE_MESSAGE_TYPE) continue;
+			const details = message.details;
+			if (!isRecord(details) || !Array.isArray(details.announced) || !Array.isArray(details.removed)) continue;
+			for (const entry of details.announced) {
+				if (isRecord(entry) && typeof entry.server === "string" && typeof entry.instructions === "string") {
+					known.set(entry.server, entry.instructions);
+				}
+			}
+			for (const server of details.removed) if (typeof server === "string") known.delete(server);
+		}
+		const live = this.#getMcpServerInstructions?.() ?? new Map<string, string>();
+		const announced = [...live]
+			.filter(([server, instructions]) => known.get(server) !== instructions)
+			.map(([server, instructions]) => ({ server, instructions }));
+		const removed = [...known.keys()].filter(server => !live.has(server));
+		if (announced.length === 0 && removed.length === 0) return undefined;
+		return {
+			role: "custom",
+			customType: MCP_INSTRUCTIONS_NOTICE_MESSAGE_TYPE,
+			content: prompt.render(mcpInstructionsNoticePrompt, { announced, removed }),
+			details: { announced, removed },
+			attribution: "agent",
+			display: false,
+			timestamp: Date.now(),
+		};
+	}
+
+	/**
+	 * Hidden notices for the tool-surface changes committed since the last delivery,
+	 * for the run's step boundary: a tool call that mounted an MCP server (or a server
+	 * that connected mid-run) is explained before the next model call rather than with
+	 * the next user prompt. Same message types as the user-prompt path, so nothing is
+	 * announced twice. Empty when no tool-surface apply ran since the last call.
+	 */
+	takeStepNotices(): CustomMessage[] {
+		if (!this.#stepNoticesDue) return [];
+		this.#stepNoticesDue = false;
+		const baseDelivered = this.#turnSystemPromptOverride === undefined;
+		const mount = this.#projectPendingToolCommandMountNotice(baseDelivered, baseDelivered);
+		if (mount) this.#consumeToolCommandMountProjection(mount);
+		const notices: Array<CustomMessage | undefined> = [
+			mount?.notice,
+			this.#pendingToolRosterDelta ? this.takePendingToolRosterNotice({ baseDelivered }) : undefined,
+			this.takeEvalPreludeNotice(),
+			this.takeMcpInstructionsNotice(),
+		];
+		return notices.filter(notice => notice !== undefined);
 	}
 
 	/** Preludes with a first-call guide that this conversation has called; cleared when the conversation changes. */
@@ -2183,8 +2582,12 @@ export class SessionTools {
 	takeSkillNotice(): CustomMessage<SkillNoticeDetails> | undefined {
 		if (cfgSkillful.get(this.#host.settings) !== true) return undefined;
 		if (!this.getEnabledToolNames().some(name => toolReadsSkillUris(this.getToolByName(name)))) return undefined;
-		const listed = (skills: readonly Skill[]) => skills.filter(skill => skill.hide !== true);
-		const known = new Map(listed(this.#promptSkills).map(skill => [skill.name, skill.description]));
+		const promptHidden = this.#promptHiddenSkillNames;
+		const known = new Map(
+			this.#promptSkills
+				.filter(skill => isSkillListed(skill, promptHidden))
+				.map(skill => [skill.name, skill.description]),
+		);
 		for (const message of this.#host.agent.state.messages) {
 			if (message.role !== "custom" || message.customType !== SKILL_NOTICE_MESSAGE_TYPE) continue;
 			const details = message.details;
@@ -2196,11 +2599,15 @@ export class SessionTools {
 			}
 			for (const name of details.removed) if (typeof name === "string") known.delete(name);
 		}
-		const live = listed(this.#skills);
+		const live = this.#skills.filter(skill => isSkillListed(skill, this.#hiddenSkillNames));
 		const liveNames = new Set(live.map(skill => skill.name));
 		const added = live.filter(skill => !known.has(skill.name));
 		const updated = live.filter(skill => known.has(skill.name) && known.get(skill.name) !== skill.description);
-		const removed = [...known.keys()].filter(name => !liveNames.has(name));
+		// A skill an extension hid is still loadable: hiding it never tells the model it is gone.
+		const stillLoadable = new Set(
+			this.#skills.filter(skill => this.#hiddenSkillNames.has(skill.name)).map(skill => skill.name),
+		);
+		const removed = [...known.keys()].filter(name => !liveNames.has(name) && !stillLoadable.has(name));
 		if (added.length === 0 && updated.length === 0 && removed.length === 0) return undefined;
 		return {
 			role: "custom",
@@ -2219,8 +2626,12 @@ export class SessionTools {
 	/** Previews the hidden tool command mount notice and its rendered-content fingerprint. */
 	peekPendingToolCommandMountNotice(options: {
 		baseCatalogDelivered: boolean;
+		baseRoutesDelivered: boolean;
 	}): PendingNoticePreview<ToolCommandMountNoticeDetails> | undefined {
-		const projection = this.#projectPendingToolCommandMountNotice(options.baseCatalogDelivered);
+		const projection = this.#projectPendingToolCommandMountNotice(
+			options.baseCatalogDelivered,
+			options.baseRoutesDelivered,
+		);
 		if (!projection) return undefined;
 		return {
 			notice: projection.notice,
@@ -2234,9 +2645,13 @@ export class SessionTools {
 	 */
 	takePendingToolCommandMountNotice(options: {
 		baseCatalogDelivered: boolean;
+		baseRoutesDelivered: boolean;
 		expectedContentKey: string;
 	}): CustomMessage<ToolCommandMountNoticeDetails> | undefined {
-		const projection = this.#projectPendingToolCommandMountNotice(options.baseCatalogDelivered);
+		const projection = this.#projectPendingToolCommandMountNotice(
+			options.baseCatalogDelivered,
+			options.baseRoutesDelivered,
+		);
 		if (!projection) return undefined;
 		const contentMatches = this.#toolCommandNoticeContentKey(projection.notice) === options.expectedContentKey;
 		if (!contentMatches) {
@@ -2251,9 +2666,14 @@ export class SessionTools {
 		// A hidden base rebuild can leave the projected notice byte-identical. The
 		// exact content was already budgeted, so consume it rather than withholding
 		// both the catalog and its availability notice from this request.
+		this.#consumeToolCommandMountProjection(projection);
+		return projection.notice;
+	}
+
+	/** Marks a projected mount delta delivered: the pending delta clears and its mounts count as announced. */
+	#consumeToolCommandMountProjection(projection: ToolCommandMountNoticeProjection): void {
 		this.#pendingToolCommandMountDelta = undefined;
 		this.#announcedMounts = projection.announcedMounts;
-		return projection.notice;
 	}
 
 	/** Stable fingerprint of a mount notice's rendered text, ignoring its timestamp. */
@@ -2279,20 +2699,29 @@ export class SessionTools {
 		this.#pendingToolCommandMountDelta = pending.added.size > 0 || pending.removed.size > 0 ? pending : undefined;
 	}
 
-	#projectPendingToolCommandMountNotice(baseCatalogDelivered: boolean): ToolCommandMountNoticeProjection | undefined {
+	/**
+	 * `baseCatalogDelivered`: the request carries the base prompt's tool-command catalog;
+	 * `baseRoutesDelivered`: it carries the base's route lines too, which ride a later block (the
+	 * append prompt), so an override can keep one and drop the other.
+	 */
+	#projectPendingToolCommandMountNotice(
+		baseCatalogDelivered: boolean,
+		baseRoutesDelivered: boolean,
+	): ToolCommandMountNoticeProjection | undefined {
 		const pending = this.#pendingToolCommandMountDelta;
 		if (!pending) return undefined;
 		this.#ensureAnnouncedMountsSeeded();
 		const announcedMounts = new Set(this.#announcedMounts);
 		// A pending add for a command the outgoing base prompt already lists in its
 		// catalog needs no notice line — but only when the final provider prompt
-		// still carries that base catalog. A `before_agent_start` replacement drops
-		// it, so its additions must remain in the notice. Record prompt-carried
-		// commands announced here, after the final prompt is known and immediately
-		// before delivery. The pending delta remains untouched by rebuilds, letting
+		// still carries that base catalog. A `before_agent_start` replacement that
+		// drops the base's first block drops it, so its additions must remain in
+		// the notice. Record prompt-carried commands announced here, after the
+		// final prompt is known and immediately before delivery. The pending
+		// delta remains untouched by rebuilds, letting
 		// {@link #notifyToolCommandMountDelta} cancel a mount followed by an unmount before
 		// any request is sent (issue #7139 reviews).
-		if (baseCatalogDelivered) {
+		if (baseCatalogDelivered || baseRoutesDelivered) {
 			// Route guidance ships in the same request's append prompt: a pending
 			// add whose route line the committed base prompt already carries with
 			// its catalog summary needs no notice line — the route renders the
@@ -2306,7 +2735,10 @@ export class SessionTools {
 			// the notice is what delivers their docs), and ones mounted after the
 			// base prompt was committed (a frozen prompt never shipped their route).
 			for (const name of pending.added) {
-				if (this.#basePromptToolCommandNames.has(name) || this.#basePromptRoutedToolCommandNames.has(name)) {
+				if (
+					(baseCatalogDelivered && this.#basePromptToolCommandNames.has(name)) ||
+					(baseRoutesDelivered && this.#basePromptRoutedToolCommandNames.has(name))
+				) {
 					announcedMounts.add(name);
 				}
 			}
@@ -2466,7 +2898,7 @@ export class SessionTools {
 			normalized.filter(name => !mounted.has(name) && !this.#transportDemotedNames.has(name)),
 		);
 		try {
-			await this.#applyActiveToolsByName(normalized, forcePromptRefresh, signal);
+			await this.#applyActiveToolsByName(normalized, forcePromptRefresh ? "force" : "implicit", signal);
 		} catch (error) {
 			this.#runtimeSelectedToolNames = previousRuntimeSelectedToolNames;
 			throw error;
@@ -2535,10 +2967,15 @@ export class SessionTools {
 	/**
 	 * Re-resolves settings-gated tools (built-in factories, image/speech generation,
 	 * tool command mounting) against live settings: registers newly allowed tools,
-	 * unregisters disallowed ones, and reapplies the enabled set with one forced
-	 * prompt rebuild — unconditionally unless `refreshPrompt` is false, then only
-	 * when the tool set changed. Unrelated selections and MCP/extension tools are
-	 * preserved.
+	 * unregisters disallowed ones, and reapplies the enabled set. By default, any
+	 * registry or tool-command delta forces a single prompt rebuild (keeping mounted
+	 * command catalogs, inactive built-in provenance, and inline hints in sync),
+	 * while empty-delta reconciles use `"on-change"` so live tool metadata and
+	 * reconcile-owned prompt flags (`security.enabled`) still rebuild without
+	 * rebuilding on true no-ops. With `refreshPrompt: false` (judge rejections,
+	 * role edits) the change is applied as an implicit one: a no-op delta returns
+	 * early, and a prefix-bound transcript keeps its prompt while the roster change
+	 * rides its notices. Unrelated selections and MCP/extension tools are preserved.
 	 */
 	reconcileBuiltinTools({ refreshPrompt = true }: { refreshPrompt?: boolean } = {}): Promise<void> {
 		return this.runToolRegistryMutation(async () => {
@@ -2561,8 +2998,10 @@ export class SessionTools {
 				this.#toolCommands = delta.toolCommands;
 				if (delta.toolCommands) delta.toolCommands.decorateExecution = tool => this.#wrapToolForAcpPermission(tool);
 			}
-			if (!refreshPrompt && !toolCommandChanged && delta.added.length === 0 && delta.removed.length === 0) return;
-			await this.#applyActiveToolsByName([...enabled], true);
+			const hasDelta = toolCommandChanged || delta.added.length > 0 || delta.removed.length > 0;
+			if (!refreshPrompt && !hasDelta) return;
+			const refreshMode: PromptRefreshMode = !refreshPrompt ? "implicit" : hasDelta ? "force" : "on-change";
+			await this.#applyActiveToolsByName([...enabled], refreshMode);
 		});
 	}
 
@@ -2639,6 +3078,7 @@ export class SessionTools {
 				this.#basePromptReflectsRosterDelta = true;
 				this.#pendingToolRosterDeltaAfterBase = undefined;
 				this.#promptModelKey = this.#currentPromptModelKey();
+				this.#promptHiddenSkillNames = this.#hiddenSkillNames;
 				this.#promptInlineDescriptors = this.#currentInlineDescriptors();
 				this.#promptTemplate = this.#currentPromptTemplate();
 				this.#lastAppliedToolSignature = signature;
@@ -2664,8 +3104,11 @@ export class SessionTools {
 		const previousBaseSystemPrompt = this.#baseSystemPrompt;
 		const candidate: PromptSurface = {
 			...this.#derivePromptSurface(),
+			findHintVisible: roster.toolNames.includes("find"),
 			evalToolNames: this.#promptSurface.evalToolNames,
 			perCallModelAdvertisement: this.#promptSurface.perCallModelAdvertisement,
+			// The roster's tool commands render the committed routes, not the live ones.
+			mcpRoutes: this.#promptSurface.mcpRoutes,
 		};
 		const built = await this.#promptSurfaceScope.run(candidate, () =>
 			rebuildSystemPrompt(roster.toolNames, roster.tools, roster.toolCommands),
@@ -2681,6 +3124,7 @@ export class SessionTools {
 				this.#applyAgentSystemPrompt(this.#baseSystemPrompt);
 				invalidateToolSchemaMetadata(this.#host.agent.state.tools);
 				this.#promptModelKey = this.#currentPromptModelKey();
+				this.#promptHiddenSkillNames = this.#hiddenSkillNames;
 				this.#promptInlineDescriptors = this.#currentInlineDescriptors();
 				return true;
 			},
@@ -2803,25 +3247,11 @@ export class SessionTools {
 		const describeTool = (tool: AgentTool): string =>
 			`${tool.name}=${tool.label ?? ""}|${tool.description ?? ""}|${tool.customWireName ?? ""}|${toolReadsSkillUris(tool)}`;
 		const descriptionSegment = tools.map(describeTool).join("\u0002");
-		const mountedMCPProjection = projectMountedMCPToolCommandGuidance(
-			collectMountedMCPToolRoutes(this.#toolCommands ? listToolCommands(this.#toolCommands) : []),
-		);
-		const mountedMCPRouteSegment =
-			JSON.stringify({
-				mappings: mountedMCPProjection.mappings.map(mapping => [mapping.label, mapping.path] as const),
-				hasOmittedMappings: mountedMCPProjection.hasOmittedMappings,
-			}) ?? "{}";
-		const serverInstructions = this.#getMcpServerInstructions?.();
-		let instructionsSegment = "";
-		if (serverInstructions && serverInstructions.size > 0) {
-			// Sort by server name so transport flap order does not perturb the signature.
-			const entries: string[] = [];
-			for (const [server, instructions] of serverInstructions) {
-				entries.push(`${server}=${instructions}`);
-			}
-			entries.sort();
-			instructionsSegment = entries.join("\u0006");
-		}
+		// MCP inputs come from the surface in scope, so a trigger can hold the committed ones.
+		const surface = this.#promptSurfaceScope.getStore() ?? this.#promptSurface;
+		const mountedMCPRouteSegment = surface.mcpRoutes;
+		// Sorted by server name so transport flap order does not perturb the signature.
+		const instructionsSegment = mcpInstructionsSignature(surface.mcpInstructions);
 		// The non-MCP remainder of the tool command inventory is deliberately NOT part
 		// of the signature: its mount/unmount announces itself through
 		// `#notifyToolCommandMountDelta` rather than rewriting the system prompt, keeping
@@ -2837,7 +3267,8 @@ export class SessionTools {
 			.map(tool => tool.name)
 			.sort()
 			.join("\u0002");
-		return `${nameSegment}\u0003${descriptionSegment}\u0007${instructionsSegment}\u0008${mountedMCPRouteSegment}\u0009${mountedReaderSegment}`;
+		const securitySegment = surface.securityEnabled ? "1" : "0";
+		return `${nameSegment}\u0003${descriptionSegment}\u0007${instructionsSegment}\u0008${mountedMCPRouteSegment}\u0009${mountedReaderSegment}\u000a${securitySegment}`;
 	}
 
 	/**
@@ -2887,8 +3318,8 @@ export class SessionTools {
 			if (managerToolSet.has(tool)) this.#mcpManagerToolNames.add(tool.name);
 		}
 
-		// Refresh replaces implementations, not an extension's selection. Walk
-		// the new registry in order so catalog reordering still updates the prompt.
+		// Refresh replaces implementations, not an extension's selection; the
+		// apply below fixes the presentation order (`presentationOrder`).
 		// Names previously supplied by extensions keep their selection if ownership changes.
 		const vibeActive = this.#installedVibeToolNames.size > 0;
 		const nextActive = this.#getActiveNonMCPToolNames();

@@ -2,11 +2,11 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getBrowserRelayInstallRegistryFile, isEnoent } from "@oh-my-pi/pi-utils";
 import { $ } from "bun";
-import { NATIVE_HOST } from "../../../../../browser-relay/extension/messages";
 import { resolveCliEntryCmd } from "../../../subprocess/worker-client";
 import { writeFileAtomically } from "../../../utils/atomic-file";
 import { quotePosixArgv } from "../../../utils/shell-quote";
 import { chromiumUserDataDirs } from "./chromium-profiles";
+import { NATIVE_HOST } from "./protocol";
 
 const CHROME_REGISTRY_KEY = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${NATIVE_HOST}`;
 
@@ -25,6 +25,11 @@ function hostDir(): string {
 
 function launcherPath(dir: string, platform: NodeJS.Platform): string {
 	return path.join(dir, platform === "win32" ? "native-host.cmd" : "native-host");
+}
+
+/** The launcher every native host manifest names, written by `omp browser-relay install`. */
+export function relayNativeHostLauncher(): string {
+	return launcherPath(hostDir(), process.platform);
 }
 
 function manifestPaths(platform: NodeJS.Platform, options: RelayNativeHostOptions, dir: string): string[] {
@@ -54,6 +59,20 @@ async function writeLauncher(file: string, platform: NodeJS.Platform, command: r
 			return null;
 		});
 	if (prior !== script) await writeFileAtomically(file, script, 0o700);
+}
+
+/** Whether this user can start the launcher: a file it may execute and, for the POSIX shell script, read. */
+export async function canRunRelayNativeHostLauncher(
+	file: string,
+	platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+	try {
+		if (!(await fs.stat(file)).isFile()) return false;
+		if (platform !== "win32") await fs.access(file, fs.constants.X_OK | fs.constants.R_OK);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function resolveHost(options: RelayNativeHostOptions): {
@@ -92,6 +111,8 @@ export async function writeRelayNativeHost(
 	if (targets.length === 0) return targets;
 	await fs.mkdir(dir, { recursive: true });
 	await writeLauncher(launcher, platform, options.command ?? resolveCliEntryCmd());
+	// An explicit install also repairs a current launcher Chrome can no longer run; startup refreshes leave its mode.
+	if (!(await canRunRelayNativeHostLauncher(launcher, platform))) await fs.chmod(launcher, 0o700);
 	const content = manifestText(launcher, extensionIds);
 	await Promise.all(
 		targets.map(async target => {

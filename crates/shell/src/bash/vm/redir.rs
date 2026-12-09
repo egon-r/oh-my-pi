@@ -27,8 +27,7 @@ use super::{
 	expand::arith_value,
 	probe::{absolute, dev_fd},
 	proc::{
-		AssignValue, BangStage, DeferPhase, Deferral, FrameKind, Probe, ProbeResult, Saved, Slot,
-		Stage, Vproc,
+		AssignValue, DeferPhase, Deferral, FrameKind, Probe, ProbeResult, Saved, Slot, Stage, Vproc,
 	},
 	state::{self, Level},
 };
@@ -209,7 +208,7 @@ fn tap_file(vp: &Vproc, cx: &mut Cx<'_>, unit: &Unit, r: &RedirIr, target: &BStr
 	if vp.fds.get(fd).and_then(FdRef::kind) != Some(FileKind::Regular) {
 		return;
 	}
-	let Some(tap) = cx.host.pipe_tap() else {
+	let Some(tap) = cx.host.pipe_tap(vp.lineage.unit) else {
 		return;
 	};
 	let path = absolute(&vp.cwd, target);
@@ -223,7 +222,7 @@ fn tap_file(vp: &Vproc, cx: &mut Cx<'_>, unit: &Unit, r: &RedirIr, target: &BStr
 		node: node.map(|node| NodeRef { unit: unit.id, node: AstNodeId(node) }),
 		text: BStr::new(text),
 	};
-	tap.file(site, BStr::new(&path));
+	tap.file(site, BStr::new(&path), matches!(r.op, RedirKind::Append | RedirKind::AppendErr));
 }
 
 /// Node of the command redirection target word `w` belongs to: the smallest
@@ -718,7 +717,7 @@ fn deferrable(k: &Kernel, vp: &Vproc, cx: &mut Cx<'_>, rest: &[RedirIr], path: &
 		.and_then(|f| f.scratch.as_ref())
 		.and_then(|s| s.exec.as_ref())
 		.is_some_and(|e| e.stage == Stage::Redirect && !e.argv.is_empty());
-	bang.stage == BangStage::Lone
+	bang.stage.is_lone()
 		&& command
 		&& !k.deferrals.iter().any(|d| d.vproc == vp.vpid)
 		&& rest.iter().all(childable)
