@@ -47,6 +47,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build signed standalone archive and checksum
         run: bun scripts/build-downstream.ts
+      - name: Generate the export viewer manifest for tests and type checks
+        run: bun run --cwd packages/collab-web gen:export-viewer
       - name: Run behavioral regressions
         run: bun test packages/coding-agent/test/judgment-chain.test.ts
       - name: Check TypeScript contracts
