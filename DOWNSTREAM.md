@@ -22,6 +22,8 @@ On Linux x64 hosts the same script also performs a local source build: `bun scri
 
 The compiled version string identifies this fork. Native code is reused from the matching published upstream npm native package, with package integrity verified during the build. This release path is suitable for TypeScript changes; changes to native Rust code require building and embedding a matching custom native addon before publishing.
 
+Merge an upstream release tag (`git merge v<upstream-version>`), never `upstream/main`: commits after the tag can call native methods the published addon lacks, and the release stamp cannot tell (19.4.9-egon.1 merged upstream main after v19.4.9 and shipped without `Shell.onJobEvent`, so every `bash` call failed with `e.onJobEvent is not a function`). The build compares every function, class, and class member declared in `packages/natives/native/index.d.ts` with the names inside the addon and fails when any is absent.
+
 ## Install with mise
 
 mise is the supported install channel. Pin the version in `~/.config/mise/config.toml` rather than passing the backend-qualified id with `@version` on the CLI — on mise 2026.8.0 that form mangles the release-tag lookup (it queries a literal `repo@version` tag and 404s):
@@ -57,7 +59,7 @@ Bun 1.4.4 is required on every host; macOS release builds additionally need the 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bun scripts/build-downstream.ts
-bun test packages/coding-agent/test/judgment-chain.test.ts
+bun test packages/coding-agent/test/judgment-chain.test.ts scripts/native-surface.test.ts
 bun run --cwd packages/coding-agent check:types
 ```
 

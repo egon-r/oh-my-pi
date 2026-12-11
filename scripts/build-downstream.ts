@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { buildExportViewer } from "../packages/collab-web/scripts/build-export-viewer";
 import { containsLegacyVersionSentinel, containsVersionStamp } from "../packages/natives/native/version-sentinel.js";
 import { compileCodingAgent } from "../packages/coding-agent/scripts/compile-binary";
+import { missingNativeNames } from "./native-surface";
 
 const root = path.resolve(import.meta.dir, "..");
 interface DownstreamHost {
@@ -117,6 +118,21 @@ async function provisionNative(host: DownstreamHost, version: string, temporary:
 	}
 }
 
+/** Refuse a provisioned addon that lacks native names this source tree declares: the tree is newer than the published release. */
+async function assertNativeSurface(host: DownstreamHost, version: string): Promise<void> {
+	const nativeDir = path.join(root, "packages/natives/native");
+	const declarations = await Bun.file(path.join(nativeDir, "index.d.ts")).text();
+	for (const addonName of host.addonNames) {
+		const missing = missingNativeNames(declarations, await Bun.file(path.join(nativeDir, addonName)).bytes());
+		if (missing.length === 0) continue;
+		throw new Error(
+			`${addonName} (upstream ${version}) lacks ${missing.length} native names this source tree declares: ${missing.join(", ")}. ` +
+				`The tree contains upstream commits newer than release v${version}. Merge the v${version} tag instead of upstream main, ` +
+				"or build and embed a matching custom native addon.",
+		);
+	}
+}
+
 async function main(): Promise<void> {
 	const host = downstreamHost();
 	if (!host) throw new Error("Downstream builds require a native macOS arm64 or Linux x64 host");
@@ -150,6 +166,7 @@ async function main(): Promise<void> {
 	let originalStats: Buffer | undefined;
 	try {
 		await provisionNative(host, upstream, temporary);
+		await assertNativeSurface(host, upstream);
 		originalStats = await fs.readFile(statsPath);
 		await run([process.execPath, "run", "gen:stats"]);
 		const viewerMetadata = await buildExportViewer({ outDir: path.join(temporary, "export-assets") });

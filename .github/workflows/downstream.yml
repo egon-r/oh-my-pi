@@ -50,7 +50,7 @@ jobs:
       - name: Generate the export viewer manifest for tests and type checks
         run: bun run --cwd packages/collab-web gen:export-viewer
       - name: Run behavioral regressions
-        run: bun test packages/coding-agent/test/judgment-chain.test.ts
+        run: bun test packages/coding-agent/test/judgment-chain.test.ts scripts/native-surface.test.ts
       - name: Check TypeScript contracts
         run: bun run --cwd packages/coding-agent check:types
       - name: Smoke-test packaged binary
