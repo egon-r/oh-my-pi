@@ -67,6 +67,7 @@ import { toolEditMode } from "../../ui/tools/edit";
 import { PREVIEW_LIMITS, previewLine, TRUNCATE_LENGTHS } from "../../utils/render-utils";
 import { type RunFlowStatus, setRunStatus } from "../../utils/run-status";
 import { reportProgramResume } from "../../utils/program-resume";
+import { reportErideRestore } from "../../utils/eride-restore";
 import {
 	cfgCompletionNotify,
 	cfgDisplayCacheMissMarker,
@@ -1865,6 +1866,7 @@ export class EventController {
 		}
 		this.ctx.ensureWorkingRow();
 		reportProgramResume();
+		reportErideRestore();
 	}
 
 	async #handleMessageStart(event: Extract<AgentSessionEvent, { type: "message_start" }>): Promise<void> {
@@ -3072,6 +3074,7 @@ export class EventController {
 			await this.#finishAgentEnd(event);
 		}
 		reportProgramResume();
+		reportErideRestore();
 		// This run may be extension-started while the main input loop remains
 		// asleep. Do not await session-idle from its own event.
 		if (this.ctx.shutdownRequested) this.ctx.requestShutdown();

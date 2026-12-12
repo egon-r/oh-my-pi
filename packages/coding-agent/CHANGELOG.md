@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- In eride terminal panes (`ERIDE_RESTORE=1`), omp reports an OSC 7771 restore record (`argv` + `cwd`, resume included) as the session starts, switches, forks, or persists, and clears it on quit and on SIGINT/SIGTERM, so eride can relaunch the pane exactly as left
+
 ## [19.4.11] - 2026-12-10
 
 ### Breaking Changes

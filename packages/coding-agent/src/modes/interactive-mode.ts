@@ -211,6 +211,7 @@ import {
 	reportProgramResume,
 } from "../utils/program-resume";
 import { getProgramResumeToken, OSC_7577_TOKEN_ENV } from "../utils/program-resume-token";
+import { clearErideRestore, disposeErideRestore, initErideRestore, reportErideRestore } from "../utils/eride-restore";
 import {
 	disposeTerminalTitleState,
 	initTerminalTitleState,
@@ -2398,7 +2399,12 @@ export class InteractiveMode implements InteractiveModeContext {
 		});
 		// Forward the postmortem reason so `session_exit` records the real trigger (this runs before the
 		// session's own recorder: postmortem callbacks run in reverse registration order).
-		this.#cleanupUnsubscribe = postmortem.register("session-teardown", reason => this.#signalTeardown!(reason));
+		this.#cleanupUnsubscribe = postmortem.register("session-teardown", reason => {
+			this.#signalTeardown!(reason);
+			// SIGINT/SIGTERM run the full teardown, so they are a clean exit for eride:
+			// clear the pane's restore record. SIGHUP, terminal loss, and crashes keep it.
+			if (reason === postmortem.Reason.SIGINT || reason === postmortem.Reason.SIGTERM) clearErideRestore();
+		});
 
 		// Process-global consent gate (subagents resolve through it); `Settings.instance` persists the decision to disk.
 		setAutoQaConsentHandler(
@@ -2471,10 +2477,12 @@ export class InteractiveMode implements InteractiveModeContext {
 		initProgramStatus({ startupRun: options.startupRun });
 		setProgramStatusEnabled(cfgTerminalProgramStatus.get(this.settings));
 		this.#probeProgramStatus();
-		initProgramResume({
+		const resumeSource = {
 			sessionFile: () => (this.sessionManager.isSessionOnDisk() ? this.sessionManager.getSessionFile() : undefined),
 			cwd: () => this.sessionManager.getCwd(),
-		});
+		};
+		initProgramResume(resumeSource);
+		initErideRestore(resumeSource);
 		setTerminalSessionSource({
 			file: () => this.sessionManager.getSessionFile(),
 			cwd: () => this.sessionManager.getCwd(),
@@ -6404,6 +6412,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (this.#ownsTerminalChrome) {
 			this.#ownsTerminalChrome = false;
 			disposeProgramResume();
+			disposeErideRestore();
 			// Stop the title spinner and latch writes off before handing the title back so no tick re-emits it.
 			disposeTerminalTitleState();
 			disposeProgramStatus();
@@ -6693,10 +6702,14 @@ export class InteractiveMode implements InteractiveModeContext {
 
 		// A user quit removes the record. `/restart` re-reports first: dispose may have just persisted
 		// the session, so the record gains its `--restore`.
-		if (options?.clearResume) clearProgramResume();
-		else {
+		if (options?.clearResume) {
+			clearProgramResume();
+			clearErideRestore();
+		} else {
 			reportProgramResume();
+			reportErideRestore();
 			disposeProgramResume();
+			disposeErideRestore();
 		}
 		this.stop();
 		// Also waits out a hand-back an earlier stop() left in flight.

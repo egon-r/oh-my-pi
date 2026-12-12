@@ -32,6 +32,7 @@ import { createRoot, effect, nativeRendering, untrack } from "@oh-my-pi/pi-tui";
 import { detectTerminalId } from "@oh-my-pi/pi-tui/driver/caps/identity";
 import { writeTerminalSequence } from "@oh-my-pi/pi-tui/driver/session";
 import { reportProgramResume } from "./program-resume";
+import { reportErideRestore } from "./eride-restore";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { formatTitleUserMessage } from "../tiny/message-preproc";
 
@@ -771,6 +772,8 @@ export function setTerminalSessionSource(source: TerminalSessionSource | undefin
 export function reportTernSession(): void {
 	// OSC 7577 works in any supporting terminal (Tern, Rex, ...), gated by OSC7577_TOKEN.
 	reportProgramResume();
+	// OSC 7771 works in eride panes, gated by ERIDE_RESTORE=1.
+	reportErideRestore();
 	if (terminalTitleRuntime.disposed || $env.TERM_PROGRAM?.toLowerCase() !== "tern") return;
 	if (!process.stdout.isTTY || isTerminalHeadless()) return;
 	const file = sessionSource?.file();
