@@ -1,0 +1,219 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import {
+	clearErideRestore,
+	disposeErideRestore,
+	ERIDE_RESTORE_ENV,
+	formatErideRestoreClear,
+	formatErideRestoreReport,
+	initErideRestore,
+	reportErideRestore,
+	resetErideRestoreForTests,
+} from "@oh-my-pi/pi-coding-agent/utils/eride-restore";
+import { captureTerminalWrites } from "./helpers/Ucodingagen27";
+import { setTerminalHeadless } from "@oh-my-pi/pi-utils";
+
+const OSC_PREFIX = "\x1b]7771;restore;";
+const ST = "\x1b\\";
+
+/** Decode an OSC 7771 payload with strict padded base64 (what eride must parse). */
+function decodePayload(seq: string): { argv: string[]; cwd: string } {
+	expect(seq.startsWith(OSC_PREFIX)).toBe(true);
+	expect(seq.endsWith(ST)).toBe(true);
+	const payload = seq.slice(OSC_PREFIX.length, -ST.length);
+	const json = Buffer.from(payload, "base64").toString("utf8");
+	const parsed = JSON.parse(json) as { argv: string[]; cwd: string };
+	return parsed;
+}
+
+function captureNonTtyWrites() {
+	const writes: string[] = [];
+	const prevHeadless = setTerminalHeadless(false);
+	const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+	Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+	const output = vi.spyOn(process.stdout, "write").mockImplementation(chunk => {
+		writes.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk as Uint8Array));
+		return true;
+	});
+	return {
+		writes,
+		restore() {
+			output.mockRestore();
+			if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
+			else Reflect.deleteProperty(process.stdout, "isTTY");
+			setTerminalHeadless(prevHeadless);
+		},
+	};
+}
+
+describe("OSC 7771 eride restore encoder", () => {
+	it("frames argv and cwd as padded-base64 JSON between OSC 7771 and ST", () => {
+		const argv = ["omp", "--restore", "/home/user/.omp/sessions/2026-12-12_ab12.jsonl"];
+		const cwd = "/home/user/src/project";
+		const seq = formatErideRestoreReport(argv, cwd);
+		expect(seq).toBeDefined();
+
+		// Standard padded base64: strict atob rejects missing padding.
+		const payload = seq!.slice(OSC_PREFIX.length, -ST.length);
+		const expectedPayload = Buffer.from(JSON.stringify({ argv, cwd }), "utf8").toString("base64");
+		expect(payload).toBe(expectedPayload);
+		expect(atob(payload)).toBeDefined();
+
+		const parsed = decodePayload(seq!);
+		expect(parsed.argv).toEqual(argv);
+		expect(parsed.cwd).toBe(cwd);
+		// JSON key order matches the protocol example: argv first, cwd second.
+		expect(Object.keys(parsed)).toEqual(["argv", "cwd"]);
+	});
+
+	it("pads the base64 payload to a multiple of four bytes", () => {
+		// `{"argv":["a"],"cwd":"/x"}` is 25 bytes: standard base64 pads it with `==`.
+		const seq = formatErideRestoreReport(["a"], "/x");
+		expect(seq).toBeDefined();
+		const payload = seq!.slice(OSC_PREFIX.length, -ST.length);
+		expect(payload.endsWith("==")).toBe(true);
+		expect(payload.length % 4).toBe(0);
+		// Strict decode: an unpadded payload would throw here.
+		expect(JSON.parse(atob(payload))).toEqual({ argv: ["a"], cwd: "/x" });
+	});
+
+	it("frames the clear payload as the empty restore sequence", () => {
+		expect(formatErideRestoreClear()).toBe(`${OSC_PREFIX}${ST}`);
+	});
+
+	it("rejects payloads eride would have to refuse", () => {
+		// Empty argv, non-string or empty argv elements, NULs.
+		expect(formatErideRestoreReport([], "/tmp")).toBeUndefined();
+		expect(formatErideRestoreReport([""], "/tmp")).toBeUndefined();
+		expect(formatErideRestoreReport(["omp", "\0evil"], "/tmp")).toBeUndefined();
+		// Relative cwd, NUL in cwd.
+		expect(formatErideRestoreReport(["omp"], "relative/path")).toBeUndefined();
+		expect(formatErideRestoreReport(["omp"], "/tmp/\0x")).toBeUndefined();
+		// Over 64 argv elements.
+		expect(
+			formatErideRestoreReport(
+				Array.from({ length: 65 }, (_, i) => `a${i}`),
+				"/tmp",
+			),
+		).toBeUndefined();
+		// Over eride's 8 KiB parse cap.
+		const huge = ["omp", ...Array.from({ length: 64 }, () => "x".repeat(200))];
+		expect(formatErideRestoreReport(huge, "/tmp")).toBeUndefined();
+	});
+});
+
+describe("OSC 7771 eride restore reporting lifecycle", () => {
+	let writes: string[];
+	let restoreTerminal: () => void;
+	let prevFlag: string | undefined;
+
+	beforeEach(() => {
+		resetErideRestoreForTests();
+		prevFlag = process.env[ERIDE_RESTORE_ENV];
+		({ writes, restore: restoreTerminal } = captureTerminalWrites());
+	});
+
+	afterEach(() => {
+		resetErideRestoreForTests();
+		if (prevFlag === undefined) delete process.env[ERIDE_RESTORE_ENV];
+		else process.env[ERIDE_RESTORE_ENV] = prevFlag;
+		restoreTerminal();
+	});
+
+	function start(sessionFile: string | undefined, cwd: string, launchArgs: string[] = []) {
+		const state = { sessionFile, cwd };
+		initErideRestore({
+			sessionFile: () => state.sessionFile,
+			cwd: () => state.cwd,
+			baseCmd: () => ["/usr/local/bin/omp"],
+			launchArgs: () => launchArgs,
+		});
+		return state;
+	}
+
+	it("emits nothing without ERIDE_RESTORE=1", () => {
+		delete process.env[ERIDE_RESTORE_ENV];
+		start(undefined, "/tmp/work-a");
+		reportErideRestore();
+		expect(writes).toEqual([]);
+	});
+
+	it("emits nothing when ERIDE_RESTORE is set to a value other than 1", () => {
+		process.env[ERIDE_RESTORE_ENV] = "0";
+		start(undefined, "/tmp/work-a");
+		expect(writes).toEqual([]);
+	});
+
+	it("emits nothing when stdout is not a TTY", () => {
+		restoreTerminal();
+		({ writes, restore: restoreTerminal } = captureNonTtyWrites());
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start(undefined, "/tmp/work-a");
+		reportErideRestore();
+		expect(writes).toEqual([]);
+	});
+
+	it("emits the initial report and deduplicates unchanged state", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start(undefined, "/tmp/work-a", ["--model", "opus"]);
+
+		expect(writes).toHaveLength(1);
+		const first = decodePayload(writes[0]);
+		// No session file yet: the relaunch keeps the launch flags but cannot name a session.
+		expect(first.argv).toEqual(["/usr/local/bin/omp", "--model", "opus"]);
+		expect(first.cwd).toBe("/tmp/work-a");
+
+		reportErideRestore();
+		expect(writes).toHaveLength(1);
+	});
+
+	it("reports --restore once the session materializes and follows session switches", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		const state = start(undefined, "/tmp/work-a");
+
+		state.sessionFile = "/tmp/sessions/abc.jsonl";
+		reportErideRestore();
+		const materialized = decodePayload(writes[1]);
+		expect(materialized.argv).toEqual(["/usr/local/bin/omp", "--restore", "/tmp/sessions/abc.jsonl"]);
+
+		// A session switch (fork, branch, /new) rewrites the record for the new file.
+		state.sessionFile = "/tmp/sessions/def.jsonl";
+		reportErideRestore();
+		const switched = decodePayload(writes[2]);
+		expect(switched.argv).toEqual(["/usr/local/bin/omp", "--restore", "/tmp/sessions/def.jsonl"]);
+		expect(switched.cwd).toBe("/tmp/work-a");
+	});
+
+	it("re-reports after a cwd change", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		const state = start("/tmp/sessions/abc.jsonl", "/tmp/work-a");
+		state.cwd = "/tmp/work-b";
+		reportErideRestore();
+		const moved = decodePayload(writes[1]);
+		expect(moved.cwd).toBe("/tmp/work-b");
+		expect(moved.argv).toEqual(["/usr/local/bin/omp", "--restore", "/tmp/sessions/abc.jsonl"]);
+	});
+
+	it("clears the record on user quit and latches reporting off afterwards", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start("/tmp/sessions/abc.jsonl", "/tmp/work-a");
+		expect(writes).toHaveLength(1);
+
+		clearErideRestore();
+		expect(writes).toEqual([writes[0], formatErideRestoreClear()]);
+
+		// Latched: late callbacks cannot write into the parent shell.
+		reportErideRestore();
+		clearErideRestore();
+		expect(writes).toHaveLength(2);
+	});
+
+	it("dispose latches off without clearing, as /restart requires", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start("/tmp/sessions/abc.jsonl", "/tmp/work-a");
+
+		disposeErideRestore();
+		reportErideRestore();
+		expect(writes).toHaveLength(1);
+		expect(writes.every(seq => seq !== formatErideRestoreClear())).toBe(true);
+	});
+});

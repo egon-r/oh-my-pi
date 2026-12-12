@@ -1,0 +1,163 @@
+/**
+ * OSC 7771 eride restore reporting.
+ *
+ * eride (https://github.com/egonr/eride) launches omp in a terminal pane with
+ * `ERIDE_RESTORE=1` (and `ERIDE_PANE=<pane id>`) in the environment. While that
+ * flag is set and stdout is a TTY, omp prints an OSC 7771 sequence naming the
+ * command line that relaunches it with the current session, so eride can put the
+ * pane back "exactly as left" after omp exits: `argv` (the executable as invoked
+ * plus `--restore <session file>` and the kept launch flags) and `cwd`. eride
+ * stores the latest payload per pane next to the pane's saved cwd and re-runs it
+ * in the fresh shell on restore.
+ *
+ * Wire format (eride side): `ESC ] 7771 ; restore ; <base64> ESC \` where the
+ * payload is standard padded base64 of the JSON object
+ * `{"argv":["omp","--restore","/path/session.jsonl"],"cwd":"/path"}`. An empty
+ * payload (`ESC ] 7771 ; restore ; ESC \`) clears the pane's record.
+ *
+ * Per protocol:
+ * - Emitted on session start/resume and whenever the active session or its
+ *   session file changes (new session, switch, fork, first persist, cwd move).
+ * - A user quit sends the empty clear payload so the exited omp is not
+ *   relaunched; `/restart` does NOT clear (the replacement process re-reports).
+ * - SIGINT/SIGTERM run omp's normal session teardown and count as a clean exit:
+ *   they send the clear payload. SIGHUP, terminal loss, and crashes do not.
+ * - Payloads are untrusted terminal output on the eride side and capped there at
+ *   8 KiB; omp skips emission beyond that bound rather than send a record eride
+ *   would have to reject, keeping its previous record intact.
+ */
+import * as path from "node:path";
+import { writeTerminalSequence } from "@oh-my-pi/pi-tui/driver/session";
+import { isTerminalHeadless, logger } from "@oh-my-pi/pi-utils";
+import { buildResumeArgv, type ProgramResumeSource } from "./program-resume";
+
+/** Environment flag eride sets in each terminal pane it spawns. */
+export const ERIDE_RESTORE_ENV = "ERIDE_RESTORE";
+
+const OSC_7771_RESTORE = "\x1b]7771;restore;";
+const ST = "\x1b\\";
+/** eride's OSC parser caps unknown sequences at 8 KiB; never emit past it. */
+const MAX_SEQUENCE_BYTES = 8192;
+/** Match eride's `argv` validation: at most 64 elements. */
+const MAX_ARGV_ELEMENTS = 64;
+
+/** Whether omp was launched by eride with restore reporting requested. */
+export function erideRestoreEnabled(): boolean {
+	return process.env[ERIDE_RESTORE_ENV] === "1";
+}
+
+/**
+ * Frame `argv` + `cwd` as an OSC 7771 restore sequence: standard padded base64
+ * of `{"argv":[...],"cwd":"..."}` between `ESC ] 7771 ; restore ;` and ST.
+ * Returns `undefined` when the payload violates the constraints eride enforces
+ * (empty/non-string argv elements or NULs, relative cwd, >64 argv elements, or
+ * a sequence over eride's 8 KiB parse cap).
+ */
+export function formatErideRestoreReport(argv: readonly string[], cwd: string): string | undefined {
+	if (argv.length === 0 || argv.length > MAX_ARGV_ELEMENTS) return undefined;
+	for (const arg of argv) {
+		if (typeof arg !== "string" || arg.length === 0 || arg.includes("\0")) return undefined;
+	}
+	if (!cwd || !path.isAbsolute(cwd) || cwd.includes("\0")) return undefined;
+	const payload = Buffer.from(JSON.stringify({ argv: [...argv], cwd }), "utf8").toString("base64");
+	const seq = `${OSC_7771_RESTORE}${payload}${ST}`;
+	if (Buffer.byteLength(seq, "utf8") > MAX_SEQUENCE_BYTES) return undefined;
+	return seq;
+}
+
+/** Frame the empty OSC 7771 payload that clears eride's record for this pane. */
+export function formatErideRestoreClear(): string {
+	return `${OSC_7771_RESTORE}${ST}`;
+}
+
+const runtime: {
+	/** Live source queried to build the current resume command. */
+	source: ProgramResumeSource | undefined;
+	/** Semantic key of the last report written (argv + cwd), for dedup. */
+	reportedKey: string | undefined;
+	/** True once a report has been emitted and not yet cleared. */
+	active: boolean;
+	/** Latched at teardown so late callbacks cannot write into the parent shell. */
+	disposed: boolean;
+} = {
+	source: undefined,
+	reportedKey: undefined,
+	active: false,
+	disposed: false,
+};
+
+/**
+ * Initialize eride restore reporting for an interactive session and emit the
+ * initial report. Only called from the interactive TUI, so print/RPC/SDK
+ * modes never emit.
+ */
+export function initErideRestore(source: ProgramResumeSource): void {
+	runtime.source = source;
+	runtime.disposed = false;
+	runtime.reportedKey = undefined;
+	reportErideRestore();
+}
+
+/**
+ * Report the current resume command and working directory via OSC 7771 when
+ * they changed since the last report. No-op unless eride requested reporting
+ * (`ERIDE_RESTORE=1`) and stdout is an interactive TTY.
+ */
+export function reportErideRestore(): void {
+	if (runtime.disposed || !runtime.source || !erideRestoreEnabled()) return;
+	if (!process.stdout.isTTY || isTerminalHeadless()) return;
+	const sessionFile = runtime.source.sessionFile();
+	const cwd = path.resolve(runtime.source.cwd());
+	const argv = buildResumeArgv(sessionFile, cwd, {
+		launchArgs: runtime.source.launchArgs?.(),
+		baseCmd: runtime.source.baseCmd?.(),
+	});
+	const key = JSON.stringify({ argv, cwd });
+	if (key === runtime.reportedKey) return;
+	const seq = formatErideRestoreReport(argv, cwd);
+	if (!seq) {
+		// Over eride's cap: skip rather than send a record eride must reject,
+		// so the pane keeps its previous (smaller) restorable command.
+		logger.debug("eride restore payload exceeded the sequence cap; keeping the previous record", {
+			argvLength: argv.length,
+		});
+		return;
+	}
+	writeTerminalSequence(seq);
+	runtime.reportedKey = key;
+	runtime.active = true;
+}
+
+/**
+ * Clear eride's record for this pane (empty payload) and latch reporting off.
+ * Called on user quit and on the SIGINT/SIGTERM teardown; MUST NOT be called
+ * on SIGHUP, terminal loss, crashes, or `/restart`.
+ */
+export function clearErideRestore(): void {
+	if (!runtime.disposed) {
+		if (runtime.active && erideRestoreEnabled() && process.stdout.isTTY && !isTerminalHeadless()) {
+			writeTerminalSequence(formatErideRestoreClear());
+		}
+		runtime.active = false;
+		runtime.reportedKey = undefined;
+		runtime.disposed = true;
+		runtime.source = undefined;
+	}
+}
+
+/**
+ * Latch reporting off without clearing eride's record (used during `/restart`
+ * and non-user teardown so the record survives for the replacement process).
+ */
+export function disposeErideRestore(): void {
+	runtime.disposed = true;
+	runtime.source = undefined;
+}
+
+/** Reset module state for unit tests. */
+export function resetErideRestoreForTests(): void {
+	runtime.source = undefined;
+	runtime.reportedKey = undefined;
+	runtime.active = false;
+	runtime.disposed = false;
+}
