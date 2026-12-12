@@ -108,6 +108,7 @@ import {
 	takeStartupComposerLease,
 } from "./modes/startup-frame";
 import type { SubmittedUserInput } from "./modes/types";
+import { createErideApprovalExtension } from "./eride-ask";
 import { createWarpEventBridgeExtension } from "./modes/warp-events";
 import { AgentLifecycleManager, type PersistedSubagentReviverFactory } from "./registry/agent-lifecycle";
 import type { CreateAgentSessionOptions, CreateAgentSessionResult, createAgentSession } from "./sdk";
@@ -2300,6 +2301,7 @@ export async function runRootCommand(
 			startupTopLevelExtensions = sessionOptions.topLevelExtensions = [
 				...(sessionOptions.topLevelExtensions ?? []),
 				createWarpEventBridgeExtension(),
+				createErideApprovalExtension(),
 			];
 		}
 

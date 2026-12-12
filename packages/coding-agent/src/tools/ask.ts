@@ -50,6 +50,7 @@ import type {
 	ExtensionUISelectItem,
 } from "../extensibility/extensions";
 import { sessionLocalProtocolOptions } from "../internal-urls/context";
+import { raceWithEride } from "../eride-ask";
 import { askTimeoutMs, cfgAskNotify } from "../modes/settings";
 import askDescription from "../prompts/tools/ask.md" with { type: "text" };
 import askHeadlessForkMessage from "../prompts/tools/ask-headless-fork.md" with { type: "text" };
@@ -296,14 +297,27 @@ async function askChoice(
 			options.findIndex(option => preselected.has(option.index)),
 		);
 		while (true) {
+			// In an unfocused eride pane the choices are popup buttons there (too many or too long for
+			// buttons: a popup that only takes the user to the pane).
 			const outcome = await promptWithTimeout(ui, timeout, signal, dialogOptions =>
-				ui.select(promptTitle(text, question), choiceRows, {
-					...dialogOptions,
-					initialIndex,
-					outline: true,
-					helpText,
-					selectionMarker: "radio",
-				}),
+				raceWithEride<string | undefined>(
+					{
+						title: question,
+						message: text.context,
+						options: choiceRows.length <= 4 && choiceRows.every(row => row !== otherRow) ? choiceRows : [],
+						pick: label => (choiceRows.includes(label) ? label : undefined),
+					},
+					dialogOptions.signal,
+					dialogSignal =>
+						ui.select(promptTitle(text, question), choiceRows, {
+							...dialogOptions,
+							signal: dialogSignal,
+							initialIndex,
+							outline: true,
+							helpText,
+							selectionMarker: "radio",
+						}),
+				),
 			);
 			if (otherRow !== undefined && outcome.value === otherRow) {
 				const typed = await promptWithTimeout(ui, timeout, signal, dialogOptions =>
@@ -451,8 +465,15 @@ async function askFieldByField(
 	for (const field of form.fields) {
 		if (!field.name) continue;
 		const text = { question: questions.get(field) ?? field.name, context: contexts.get(field) ?? "" };
+		// Only a single-pick choice has popup buttons (in askChoice); everything else just gets a popup that
+		// takes the user to the pane when it is an unfocused eride pane.
+		const needsPane = field.kind !== "choice" || field.multi;
+		const toPane = <T>(show: (dialogSignal: AbortSignal) => Promise<T>): Promise<T> =>
+			needsPane
+				? raceWithEride<T>({ title: text.question, message: text.context }, signal, s => show(s ?? signal))
+				: show(signal);
 		if (field.kind === "choice") {
-			const outcome = await askChoice(ui, field, text, timeout, signal);
+			const outcome = await toPane(s => askChoice(ui, field, text, timeout, s));
 			if (outcome.value !== undefined) {
 				const value = choiceValue(field, outcome.value.checked, outcome.value.other);
 				if (value === undefined) delete data[field.name];
@@ -462,7 +483,7 @@ async function askFieldByField(
 			if (outcome.value === undefined) return undefined;
 			continue;
 		}
-		const outcome = await askText(ui, field, text, timeout, signal);
+		const outcome = await toPane(s => askText(ui, field, text, timeout, s));
 		if (outcome.timedOut) return { data, timedOut: true };
 		if (outcome.value === undefined) return undefined;
 		data[field.name] = textValue(field, outcome.value);

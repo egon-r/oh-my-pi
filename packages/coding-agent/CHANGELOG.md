@@ -42,6 +42,7 @@
 
 ### Added
 
+- Inside an unfocused eride pane (`ERIDE_SOCKET` and `ERIDE_PANE` set), tool approvals and `ask` questions also appear as an eride popup: Approve/Deny and short single-choice options are buttons, anything else offers to take you to the pane; answering in either place closes the other.
 - Added periodic completion estimates for running subagents: every 2 minutes each working subagent is asked, through a cached `/btw`-style side request, how far along it is, and the `XY%` shows next to it in wait and task views. Each check sees the subagent's previous estimate and any tool call it is still writing, so long file writes no longer read as 0%. Set the interval or turn it off with `task.completionProbeMs`.
 - Added optional per-item Hindsight retain tags that replace session defaults, preserve combined observation scopes, and reject invalid tag batches before any items are queued; Mnemopi retain schemas are unchanged.
 
