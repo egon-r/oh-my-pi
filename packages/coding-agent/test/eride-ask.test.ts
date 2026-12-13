@@ -7,11 +7,11 @@ import { askEride, buildAskLine, createErideApprovalExtension, parseAskReply, ra
 describe("eride ask wire", () => {
 	it("builds one pipe-separated line and refuses what cannot be buttons", () => {
 		expect(buildAskLine("3", { title: "Allow tool: bash", message: "rm -rf x", options: ["Approve", "Deny"] })).toBe(
-			"pane=3 ask 0 Allow tool: bash|rm -rf x|Approve|Deny",
+			"window=3 ask 0 Allow tool: bash|rm -rf x|Approve|Deny",
 		);
-		expect(buildAskLine("3", { title: "Pick" })).toBe("pane=3 ask 0 Pick|");
+		expect(buildAskLine("3", { title: "Pick" })).toBe("window=3 ask 0 Pick|");
 		// a separator or newline in free text is flattened, never smuggled in as a field
-		expect(buildAskLine("3", { title: "a|b\nc", message: "x|y" })).toBe("pane=3 ask 0 a b c|x y");
+		expect(buildAskLine("3", { title: "a|b\nc", message: "x|y" })).toBe("window=3 ask 0 a b c|x y");
 		expect(buildAskLine("3", { title: "t", options: ["a|b"] })).toBeUndefined();
 		expect(buildAskLine("3", { title: "t", options: ["1", "2", "3", "4", "5"] })).toBeUndefined();
 		expect(buildAskLine("3", { title: "t", options: ["x".repeat(33)] })).toBeUndefined();
@@ -58,20 +58,22 @@ describe("eride ask over a socket", () => {
 			},
 		});
 		servers.push(server);
-		return { env: { ERIDE_SOCKET: socketPath, ERIDE_PANE: "3" } as NodeJS.ProcessEnv, state };
+		return { env: { ERIDE_SOCKET: socketPath, ERIDE_WINDOW: "3" } as NodeJS.ProcessEnv, state };
 	}
 
-	it("returns the chosen option and sends the pane's line", async () => {
+	it("returns the chosen option and sends the window's line", async () => {
 		const { env, state } = fakeEride("Deny");
 		const got = await askEride({ title: "Allow tool: bash", options: ["Approve", "Deny"] }, env);
 		expect(got).toBe("Deny");
-		expect(state.lines).toEqual(["pane=3 ask 0 Allow tool: bash||Approve|Deny"]);
+		expect(state.lines).toEqual(["window=3 ask 0 Allow tool: bash||Approve|Deny"]);
 	});
 
 	it("treats local as no answer, and an absent eride as no answer", async () => {
 		expect(await askEride({ title: "t", options: ["a"] }, fakeEride("local").env)).toBeUndefined();
 		expect(await askEride({ title: "t" }, {})).toBeUndefined();
-		expect(await askEride({ title: "t" }, { ERIDE_SOCKET: "/nonexistent/s.sock", ERIDE_PANE: "3" })).toBeUndefined();
+		expect(
+			await askEride({ title: "t" }, { ERIDE_SOCKET: "/nonexistent/s.sock", ERIDE_WINDOW: "3" }),
+		).toBeUndefined();
 	});
 
 	it("aborting hangs up so eride can withdraw the popup", async () => {
@@ -110,28 +112,28 @@ describe("eride ask over a socket", () => {
 			expect(local).toBe("deny");
 		} finally {
 			delete process.env.ERIDE_SOCKET;
-			delete process.env.ERIDE_PANE;
+			delete process.env.ERIDE_WINDOW;
 			Object.assign(process.env, saved);
 		}
 	});
 
 	it("is a plain pass-through outside eride", async () => {
-		const saved = { socket: process.env.ERIDE_SOCKET, pane: process.env.ERIDE_PANE };
+		const saved = { socket: process.env.ERIDE_SOCKET, window: process.env.ERIDE_WINDOW };
 		delete process.env.ERIDE_SOCKET;
-		delete process.env.ERIDE_PANE;
+		delete process.env.ERIDE_WINDOW;
 		try {
 			expect(await raceWithEride<string>({ title: "t" }, undefined, async () => "local answer")).toBe(
 				"local answer",
 			);
 		} finally {
 			if (saved.socket !== undefined) process.env.ERIDE_SOCKET = saved.socket;
-			if (saved.pane !== undefined) process.env.ERIDE_PANE = saved.pane;
+			if (saved.window !== undefined) process.env.ERIDE_WINDOW = saved.window;
 		}
 	});
 
 	it("the approval extension answers the call from the popup and ignores calls it cannot answer", async () => {
 		const { env, state } = fakeEride("Deny");
-		const saved = { socket: process.env.ERIDE_SOCKET, pane: process.env.ERIDE_PANE };
+		const saved = { socket: process.env.ERIDE_SOCKET, window: process.env.ERIDE_WINDOW };
 		Object.assign(process.env, env);
 		try {
 			const handlers = new Map<string, (event: never, ctx: never) => void>();
@@ -148,12 +150,12 @@ describe("eride ask over a socket", () => {
 				ctx as never,
 			);
 			expect(await answered.promise).toEqual(["a1", "deny"]);
-			expect(state.lines).toEqual(["pane=3 ask 0 Allow tool: bash|Command: ls|Approve|Deny"]);
+			expect(state.lines).toEqual(["window=3 ask 0 Allow tool: bash|Command: ls|Approve|Deny"]);
 		} finally {
 			if (saved.socket === undefined) delete process.env.ERIDE_SOCKET;
 			else process.env.ERIDE_SOCKET = saved.socket;
-			if (saved.pane === undefined) delete process.env.ERIDE_PANE;
-			else process.env.ERIDE_PANE = saved.pane;
+			if (saved.window === undefined) delete process.env.ERIDE_WINDOW;
+			else process.env.ERIDE_WINDOW = saved.window;
 		}
 	});
 });

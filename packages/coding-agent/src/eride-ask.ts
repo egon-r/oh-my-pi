@@ -1,9 +1,9 @@
 /**
  * Decisions routed to eride, the terminal workspace omp may run inside.
  *
- * eride exports `ERIDE_SOCKET` (its control socket) and `ERIDE_PANE` (this pane's id) to every pane's
- * child. When omp needs a decision (a tool approval, an `ask` question) it sends eride one `ask` line
- * and waits: an unfocused pane gets a popup in eride with the options as buttons, a focused one is
+ * eride exports `ERIDE_SOCKET` (its control socket) and `ERIDE_WINDOW` (this window's id) to every
+ * window's child. When omp needs a decision (a tool approval, an `ask` question) it sends eride one `ask` line
+ * and waits: an unfocused window gets a popup in eride with the options as buttons, a focused one is
  * answered `local` at once. The reply is either the text of an option or anything else (`local`,
  * `dismissed`, an error), in which case omp's own prompt is the only way to answer. Aborting the
  * request hangs up, which withdraws the popup. See eride's docs/acp.md.
@@ -19,9 +19,9 @@ const MAX_OPTIONS = 4;
 /** eride's control line is 512 bytes; stay well inside it. */
 const LINE_MAX = 480;
 
-/** Whether this process runs in an eride pane whose control socket is known. */
+/** Whether this process runs in an eride window whose control socket is known. */
 export function isInEride(env: NodeJS.ProcessEnv = process.env): boolean {
-	return !!env.ERIDE_SOCKET && /^\d{1,3}$/.test(env.ERIDE_PANE ?? "");
+	return !!env.ERIDE_SOCKET && /^\d{1,3}$/.test(env.ERIDE_WINDOW ?? "");
 }
 
 /** Cuts `text` to at most `max` bytes of UTF-8 on a character boundary. */
@@ -44,14 +44,14 @@ function field(text: string, max: number): string {
 export interface ErideAskRequest {
 	title: string;
 	message?: string;
-	/** Button labels (1-4). Empty: eride only offers to take the user to the pane. */
+	/** Button labels (1-4). Empty: eride only offers to take the user to the window. */
 	options?: readonly string[];
 	signal?: AbortSignal;
 }
 
 /** The wire line for a request, or undefined when it does not fit. */
 export function buildAskLine(
-	pane: string,
+	window: string,
 	req: Pick<ErideAskRequest, "title" | "message" | "options">,
 ): string | undefined {
 	const title = field(req.title, TITLE_MAX);
@@ -60,7 +60,7 @@ export function buildAskLine(
 	if (options.length > MAX_OPTIONS || !options.every(label => label.length > 0 && field(label, OPTION_MAX) === label))
 		return undefined;
 	const parts = [title, field(req.message ?? "", MESSAGE_MAX), ...options];
-	const line = `pane=${pane} ask 0 ${parts.join("|")}`;
+	const line = `window=${window} ask 0 ${parts.join("|")}`;
 	return Buffer.byteLength(line) <= LINE_MAX ? line : undefined;
 }
 
@@ -80,7 +80,7 @@ export async function askEride(
 	env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
 	if (!isInEride(env) || req.signal?.aborted) return undefined;
-	const line = buildAskLine(env.ERIDE_PANE!, req);
+	const line = buildAskLine(env.ERIDE_WINDOW!, req);
 	if (!line) return undefined;
 	const { promise, resolve } = Promise.withResolvers<string | undefined>();
 	let reply = "";

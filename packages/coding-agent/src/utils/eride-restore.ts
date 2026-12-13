@@ -1,19 +1,19 @@
 /**
  * OSC 7771 eride restore reporting.
  *
- * eride (https://github.com/egonr/eride) launches omp in a terminal pane with
- * `ERIDE_RESTORE=1` (and `ERIDE_PANE=<pane id>`) in the environment. While that
+ * eride (https://github.com/egonr/eride) launches omp in a terminal window with
+ * `ERIDE_RESTORE=1` (and `ERIDE_WINDOW=<window id>`) in the environment. While that
  * flag is set and stdout is a TTY, omp prints an OSC 7771 sequence naming the
  * command line that relaunches it with the current session, so eride can put the
- * pane back "exactly as left" after omp exits: `argv` (the executable as invoked
+ * window back "exactly as left" after omp exits: `argv` (the executable as invoked
  * plus `--restore <session file>` and the kept launch flags) and `cwd`. eride
- * stores the latest payload per pane next to the pane's saved cwd and re-runs it
+ * stores the latest payload per window next to the window's saved cwd and re-runs it
  * in the fresh shell on restore.
  *
  * Wire format (eride side): `ESC ] 7771 ; restore ; <base64> ESC \` where the
  * payload is standard padded base64 of the JSON object
  * `{"argv":["omp","--restore","/path/session.jsonl"],"cwd":"/path"}`. An empty
- * payload (`ESC ] 7771 ; restore ; ESC \`) clears the pane's record.
+ * payload (`ESC ] 7771 ; restore ; ESC \`) clears the window's record.
  *
  * Per protocol:
  * - Emitted on session start/resume and whenever the active session or its
@@ -31,7 +31,7 @@ import { writeTerminalSequence } from "@oh-my-pi/pi-tui/driver/session";
 import { isTerminalHeadless, logger } from "@oh-my-pi/pi-utils";
 import { buildResumeArgv, type ProgramResumeSource } from "./program-resume";
 
-/** Environment flag eride sets in each terminal pane it spawns. */
+/** Environment flag eride sets in each terminal window it spawns. */
 export const ERIDE_RESTORE_ENV = "ERIDE_RESTORE";
 
 const OSC_7771_RESTORE = "\x1b]7771;restore;";
@@ -65,7 +65,7 @@ export function formatErideRestoreReport(argv: readonly string[], cwd: string): 
 	return seq;
 }
 
-/** Frame the empty OSC 7771 payload that clears eride's record for this pane. */
+/** Frame the empty OSC 7771 payload that clears eride's record for this window. */
 export function formatErideRestoreClear(): string {
 	return `${OSC_7771_RESTORE}${ST}`;
 }
@@ -117,7 +117,7 @@ export function reportErideRestore(): void {
 	const seq = formatErideRestoreReport(argv, cwd);
 	if (!seq) {
 		// Over eride's cap: skip rather than send a record eride must reject,
-		// so the pane keeps its previous (smaller) restorable command.
+		// so the window keeps its previous (smaller) restorable command.
 		logger.debug("eride restore payload exceeded the sequence cap; keeping the previous record", {
 			argvLength: argv.length,
 		});
@@ -129,7 +129,7 @@ export function reportErideRestore(): void {
 }
 
 /**
- * Clear eride's record for this pane (empty payload) and latch reporting off.
+ * Clear eride's record for this window (empty payload) and latch reporting off.
  * Called on user quit and on the SIGINT/SIGTERM teardown; MUST NOT be called
  * on SIGHUP, terminal loss, crashes, or `/restart`.
  */
