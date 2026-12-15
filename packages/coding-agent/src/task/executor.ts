@@ -148,7 +148,12 @@ import { attributeSubagentError } from "./error-attribution";
 import { generateTaskLabel } from "./label";
 import { resolveAgentPrewalkDefault } from "./prewalk";
 import { isReadOnlyAgent } from "./read-only-policy";
-import { formatTaskResultSummary } from "./result-summary";
+import {
+	appendWakeCacheLine,
+	formatTaskResultSummary,
+	formatWakeCacheLine,
+	type WakeCacheUsage,
+} from "./result-summary";
 import { subprocessToolRegistry } from "./subprocess-tool-registry";
 import { recordStepsSent, type StepProgress, type StepReportRoute, sendStepReport } from "./steps";
 import type { WorkPoolYieldItem } from "./workpool-yield";
@@ -1605,6 +1610,8 @@ interface SubagentRunMonitor {
 	readonly abortSignal: AbortSignal;
 	readonly accumulatedUsage: Usage;
 	hasUsage(): boolean;
+	/** Usage of the run's first assistant response, when it reported usage; see {@link WakeCacheUsage}. */
+	firstAssistantUsage(): WakeCacheUsage | undefined;
 	yieldCalled(): boolean;
 	/** Epoch ms when the run's terminal `yield` was recorded; undefined while none is latched. */
 	yieldAcceptedAt(): number | undefined;
@@ -1801,6 +1808,8 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 	let hasUsage = false;
 	let budgetSteerSent = false;
 	let budgetLimitExceeded = false;
+	/** The run's first assistant response that reported usage; source of the wake-cache line. */
+	let firstAssistantUsage: WakeCacheUsage | undefined;
 	let budgetStopRequested = false;
 	let budgetStopAbortPromise: Promise<void> | undefined;
 	let terminalError: string | undefined;
@@ -2754,6 +2763,17 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 					if (role === "assistant") {
 						const costRecord = isRecord(messageUsage.cost) ? messageUsage.cost : undefined;
 						hasUsage = true;
+						// Latch the first response's usage once: a wake's cache verdict
+						// reads the re-activated context, not later requests this turn.
+						if (firstAssistantUsage === undefined) {
+							const cacheRead = getNumberField(messageUsage, "cacheRead");
+							const cacheWrite = getNumberField(messageUsage, "cacheWrite");
+							firstAssistantUsage = {
+								input: getNumberField(messageUsage, "input") ?? 0,
+								...(cacheRead !== undefined && { cacheRead }),
+								...(cacheWrite !== undefined && { cacheWrite }),
+							};
+						}
 						accumulatedUsage.input += getNumberField(messageUsage, "input") ?? 0;
 						accumulatedUsage.output += getNumberField(messageUsage, "output") ?? 0;
 						accumulatedUsage.cacheRead += getNumberField(messageUsage, "cacheRead") ?? 0;
@@ -2940,6 +2960,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		abortSignal,
 		accumulatedUsage,
 		hasUsage: () => hasUsage,
+		firstAssistantUsage: () => firstAssistantUsage,
 		yieldCalled: () => yieldCalled,
 		yieldAcceptedAt: () => yieldAcceptedAt,
 		runtimeLimitExceeded: () => runtimeLimitExceeded,
@@ -3978,6 +3999,8 @@ async function relayWakeTurnOutput(args: {
 	jobOwnerId: string | undefined;
 	/** Parent that still needs a failure notice when no job could carry it. */
 	failureOwnerId: string | undefined;
+	/** `wake cache:` line for this wake's first response; appended to every relay body. */
+	wakeCacheLine?: string;
 }): Promise<void> {
 	const bus = IrcBus.global();
 	const sources = wakeSources(args.records, args.id);
@@ -3996,7 +4019,7 @@ async function relayWakeTurnOutput(args: {
 		// strands the waker exactly as before — one message later. So the failure
 		// lane always notifies, flavoured to acknowledge the earlier message.
 		if (alreadyMessaged && !failed) continue;
-		const body = buildWakeRelayBody({ ...args, alreadyMessaged });
+		const body = appendWakeCacheLine(buildWakeRelayBody({ ...args, alreadyMessaged }), args.wakeCacheLine);
 		if (!body) continue;
 		const receipt = await bus.send({
 			from: args.id,
@@ -4252,6 +4275,10 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 	const softRequestBudget = options.softRequestBudget ?? 0;
 	const softRequestBudgetNotice = options.softRequestBudgetNotice ?? softRequestBudget > 0;
 	session.setIrcWakeTurnObserver(records => {
+		// Read before anything in this turn touches the ref: an idle ref's
+		// `lastActivity` is stamped when its previous turn ended (any transition
+		// off `running`), so the delta at wake time is how long it sat idle.
+		const idleStart = AgentRegistry.global().get(id)?.lastActivity;
 		// Autonomous IRC wake turns reuse the session's YieldTool just like
 		// runSubagentFollowUpTurn; clear the prior run's incremental-section flag
 		// and retry counters so this wake turn's guards see only its own state.
@@ -4274,6 +4301,7 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				.filter(Boolean)
 				.join("\n\n") || "IRC follow-up";
 		const turnStartTime = Date.now();
+		const idleMs = idleStart !== undefined ? Math.max(0, turnStartTime - idleStart) : undefined;
 		const relay = Promise.withResolvers<void>();
 		session.trackIrcReply(relay.promise);
 		const sessionFile = AgentRegistry.global().get(id)?.sessionFile ?? options.sessionFile ?? undefined;
@@ -4438,6 +4466,10 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				(turnMonitor.sawAssistantMessage() ? undefined : turnMonitor.lastAssistantSalvageText()) ??
 				"";
 			const abortReason = aborted ? turnMonitor.resolveAbortReasonText() : undefined;
+			// One short verdict on this wake's first provider response, delivered
+			// with every result text this turn sends its parent. No reported usage
+			// (or no cache fields) yields no line rather than a claimed miss.
+			const wakeCacheLine = formatWakeCacheLine({ usage: turnMonitor.firstAssistantUsage(), idleMs });
 			let result: SingleResult | undefined;
 			let finalizeError: unknown;
 			try {
@@ -4487,7 +4519,10 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				const messageResult =
 					(userPrompted || ownerPrompted) && !usesYield(options.outputSchema) && result?.outputPath !== undefined;
 				if (messageResult && !wakeJob && ownerId && session.asyncJobManager && result) {
-					const text = formatTaskResultSummary(result, { totalDurationMs: result.durationMs });
+					const text = appendWakeCacheLine(
+						formatTaskResultSummary(result, { totalDurationMs: result.durationMs }),
+						wakeCacheLine,
+					);
 					try {
 						session.asyncJobManager.publishCompleted("task", id, { text }, { id, agentId: id, ownerId });
 					} catch (error) {
@@ -4507,7 +4542,10 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				const outputPublished = result?.outputPath !== undefined;
 				let notifiedOwnerId = wakeJob?.ownerId;
 				if (wakeJob && (yielded || messageResult) && result) {
-					const text = formatTaskResultSummary(result, { totalDurationMs: result.durationMs });
+					const text = appendWakeCacheLine(
+						formatTaskResultSummary(result, { totalDurationMs: result.durationMs }),
+						wakeCacheLine,
+					);
 					const structured = result.structuredOutput;
 					if (result.aborted || result.exitCode !== 0 || result.error !== undefined) {
 						wakeJob.outcome.reject(new AsyncJobError(text, structured));
@@ -4523,15 +4561,18 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 					wakeJob.outcome.reject(new Error(`Wake turn of ${id} failed to finalize: ${message}`));
 				} else if (wakeJob || unanswered) {
 					const outcome = { error: errorForPeer, aborted, finalizeError };
-					const text = buildWakeRelayBody({
-						...outcome,
-						id,
-						yielded,
-						result,
-						turnText,
-						abortReason,
-						alreadyMessaged: ownerId !== undefined && IrcBus.global().sentSince(id, ownerId, turnStartTime),
-					});
+					const text = appendWakeCacheLine(
+						buildWakeRelayBody({
+							...outcome,
+							id,
+							yielded,
+							result,
+							turnText,
+							abortReason,
+							alreadyMessaged: ownerId !== undefined && IrcBus.global().sentSince(id, ownerId, turnStartTime),
+						}),
+						wakeCacheLine,
+					);
 					if (wakeJob) {
 						if (wakeTurnFailed(outcome)) wakeJob.outcome.reject(new Error(text));
 						else wakeJob.outcome.resolve({ text, agentOutputPublished: outputPublished });
@@ -4562,6 +4603,7 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 						finalizeError,
 						jobOwnerId: notifiedOwnerId,
 						failureOwnerId: unanswered && !notifiedOwnerId ? ownerId : undefined,
+						wakeCacheLine,
 					});
 				} catch (relayError) {
 					logger.warn("IRC wake-turn relay threw", {

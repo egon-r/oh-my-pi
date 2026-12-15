@@ -4,6 +4,7 @@
 
 ### Added
 
+- A woken (re-activated) subagent reports its first response's prompt-cache verdict to its parent with each delivered result: one `wake cache:` line classifying the idle gap as hit, partial, or miss with the context size and idle time; providers that omit cache fields stay silent
 - In eride terminal windows (`ERIDE_RESTORE=1`), omp reports an OSC 7771 restore record (`argv` + `cwd`, resume included) as the session starts, switches, forks, or persists, and clears it on quit and on SIGINT/SIGTERM, so eride can relaunch the window exactly as left
 
 ## [19.4.11] - 2026-12-10

@@ -10,8 +10,58 @@ import taskSummaryTemplate from "../prompts/tools/task-summary.md" with { type: 
 import { AgentRegistry, isResumable } from "../registry/agent-registry";
 import { ASYNC_INLINE_RESULT_MAX_CHARS } from "../session/async-job-delivery";
 import { escapeHarnessTags } from "../session/harness-tags";
-import { formatBytes, formatDuration } from "@oh-my-pi/pi-utils";
+import { formatBytes, formatDuration, formatNumber } from "@oh-my-pi/pi-utils";
 import type { SingleResult } from "./task-details";
+
+/** First assistant response's usage, as the wake-cache line reads it. */
+export interface WakeCacheUsage {
+	input: number;
+	/** Cache-read tokens; undefined when the provider did not report the field. */
+	cacheRead?: number;
+	/** Cache-write tokens; undefined when the provider did not report the field. */
+	cacheWrite?: number;
+}
+
+export interface WakeCacheStats {
+	/** Usage of the wake turn's first assistant response; undefined when none reported usage. */
+	usage?: WakeCacheUsage;
+	/** How long the agent sat idle before the wake; omitted when unknown. */
+	idleMs?: number;
+}
+
+export type WakeCacheClass = "hit" | "partial" | "miss";
+
+/**
+ * Classify a wake's first-response cache-hit ratio: a warm prefix (`cacheRead`)
+ * over the response's whole context (`input + cacheRead + cacheWrite`). A wake
+ * is a cache win only when most of the context survived the idle gap.
+ */
+export function classifyWakeCache(hitRatio: number): WakeCacheClass {
+	if (hitRatio >= 0.8) return "hit";
+	if (hitRatio >= 0.2) return "partial";
+	return "miss";
+}
+
+/**
+ * One short parent-facing line about a woken turn's first provider response,
+ * e.g. `wake cache: miss (cacheRead 0 of 84K context, idle 11m)`. Undefined
+ * when no response reported usage or the provider omitted `cacheRead`: an
+ * absent field cannot be told from a true miss, so neither claims one.
+ */
+export function formatWakeCacheLine(stats: WakeCacheStats): string | undefined {
+	const usage = stats.usage;
+	if (!usage || usage.cacheRead === undefined) return undefined;
+	const cacheRead = usage.cacheRead;
+	const contextTokens = usage.input + cacheRead + (usage.cacheWrite ?? 0);
+	const hitRatio = contextTokens === 0 ? 0 : cacheRead / contextTokens;
+	const idle = stats.idleMs === undefined ? "" : `, idle ${formatDuration(stats.idleMs)}`;
+	return `wake cache: ${classifyWakeCache(hitRatio)} (cacheRead ${formatNumber(cacheRead)} of ${formatNumber(contextTokens)} context${idle})`;
+}
+
+/** Append a wake-cache line to a delivered result text; without one, unchanged. */
+export function appendWakeCacheLine(text: string, line: string | undefined): string {
+	return line === undefined ? text : `${text}\n${line}`;
+}
 
 /**
  * Largest output inlined whole. A cut output costs the parent a
