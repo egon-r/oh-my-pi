@@ -1,5 +1,5 @@
 /**
- * OSC 7771 eride restore reporting.
+ * OSC 7771 eride restore and stats reporting.
  *
  * eride (https://github.com/egonr/eride) launches omp in a terminal window with
  * `ERIDE_RESTORE=1` (and `ERIDE_WINDOW=<window id>`) in the environment. While that
@@ -9,6 +9,13 @@
  * plus `--restore <session file>` and the kept launch flags) and `cwd`. eride
  * stores the latest payload per window next to the window's saved cwd and re-runs it
  * in the fresh shell on restore.
+ *
+ * The same channel carries live turn stats for eride's tab bar (`bar.omp_stats`):
+ * `ESC ] 7771 ; stats ; <base64> ESC \` with `{"busy":bool,"tps":number,"ctx":number,
+ * "ctx_max":number}` (see {@link reportErideStats}). Emitted only while the restore
+ * gate holds; at most once per second while a turn streams, once when it settles
+ * (`busy:false`, `tps:0`), nothing while idle, and the empty payload (a clear, like
+ * the restore one) when omp exits.
  *
  * Wire format (eride side): `ESC ] 7771 ; restore ; <base64> ESC \` where the
  * payload is standard padded base64 of the JSON object
@@ -35,11 +42,14 @@ import { buildResumeArgv, type ProgramResumeSource } from "./program-resume";
 export const ERIDE_RESTORE_ENV = "ERIDE_RESTORE";
 
 const OSC_7771_RESTORE = "\x1b]7771;restore;";
+const OSC_7771_STATS = "\x1b]7771;stats;";
 const ST = "\x1b\\";
 /** eride's OSC parser caps unknown sequences at 8 KiB; never emit past it. */
 const MAX_SEQUENCE_BYTES = 8192;
 /** Match eride's `argv` validation: at most 64 elements. */
 const MAX_ARGV_ELEMENTS = 64;
+/** Least time between two stats emissions of a streaming turn (eride redraws the bar per emission). */
+const STATS_INTERVAL_MS = 1000;
 
 /** Whether omp was launched by eride with restore reporting requested. */
 export function erideRestoreEnabled(): boolean {
@@ -70,6 +80,40 @@ export function formatErideRestoreClear(): string {
 	return `${OSC_7771_RESTORE}${ST}`;
 }
 
+/** The running turn's stats as eride's tab bar shows them (OSC 7771 `stats`). */
+export interface ErideStats {
+	/** Whether a turn is streaming right now. */
+	busy: boolean;
+	/** Output tokens per second of the current/last stream (0 while idle). */
+	tps: number;
+	/** The session's current context tokens. */
+	ctx: number;
+	/** The model's context window (0: unknown — eride then shows no percent). */
+	ctxMax: number;
+}
+
+/**
+ * Frame a stats report: standard padded base64 of `{"busy":…,"tps":…,"ctx":…,"ctx_max":…}`
+ * between `ESC ] 7771 ; stats ;` and ST (eride matches the field names exactly). Returns
+ * `undefined` for non-finite/negative numbers — a payload eride would reject must never be
+ * emitted. The stats JSON is a few dozen bytes; the cap check mirrors the restore record's.
+ */
+export function formatErideStatsReport(stats: ErideStats): string | undefined {
+	const { busy, tps, ctx, ctxMax } = stats;
+	if (typeof busy !== "boolean") return undefined;
+	// eride ignores non-finite, negative or absurd numbers; never frame one.
+	if (![tps, ctx, ctxMax].every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) return undefined;
+	const payload = Buffer.from(JSON.stringify({ busy, tps, ctx, ctx_max: ctxMax }), "utf8").toString("base64");
+	const seq = `${OSC_7771_STATS}${payload}${ST}`;
+	if (Buffer.byteLength(seq, "utf8") > MAX_SEQUENCE_BYTES) return undefined;
+	return seq;
+}
+
+/** Frame the empty OSC 7771 payload that ends eride's stats view of this window. */
+export function formatErideStatsClear(): string {
+	return `${OSC_7771_STATS}${ST}`;
+}
+
 const runtime: {
 	/** Live source queried to build the current resume command. */
 	source: ProgramResumeSource | undefined;
@@ -79,11 +123,20 @@ const runtime: {
 	active: boolean;
 	/** Latched at teardown so late callbacks cannot write into the parent shell. */
 	disposed: boolean;
+	/** Tick of the last stats sequence written, for the 1 Hz streaming cap. */
+	statsAt: number | undefined;
+	/** Busy state of the last stats sequence written; the idle edge emits once. */
+	statsBusy: boolean;
+	/** True once any stats sequence was written (the exit clear follows it). */
+	statsEmitted: boolean;
 } = {
 	source: undefined,
 	reportedKey: undefined,
 	active: false,
 	disposed: false,
+	statsAt: undefined,
+	statsBusy: false,
+	statsEmitted: false,
 };
 
 /**
@@ -95,6 +148,9 @@ export function initErideRestore(source: ProgramResumeSource): void {
 	runtime.source = source;
 	runtime.disposed = false;
 	runtime.reportedKey = undefined;
+	runtime.statsAt = undefined;
+	runtime.statsBusy = false;
+	runtime.statsEmitted = false;
 	reportErideRestore();
 }
 
@@ -129,17 +185,57 @@ export function reportErideRestore(): void {
 }
 
 /**
+ * Report the running turn's stats via OSC 7771 for eride's tab bar (`bar.omp_stats`). Same
+ * gate as the restore report (`ERIDE_RESTORE=1`, interactive TTY, initialized session). While
+ * `busy` it emits at most once per second; the transition to idle emits once (`busy:false`,
+ * `tps:0`, whatever `tps` the caller passed) and idle calls after it emit nothing.
+ */
+export function reportErideStats(stats: ErideStats): void {
+	if (runtime.disposed || !runtime.source || !erideRestoreEnabled()) return;
+	if (!process.stdout.isTTY || isTerminalHeadless()) return;
+	if (!stats.busy) {
+		if (!runtime.statsBusy) return;
+		writeErideStats({ ...stats, tps: 0 });
+		runtime.statsBusy = false;
+		return;
+	}
+	const now = Date.now();
+	if (runtime.statsBusy && runtime.statsAt !== undefined && now - runtime.statsAt < STATS_INTERVAL_MS) return;
+	writeErideStats(stats);
+	runtime.statsAt = now;
+	runtime.statsBusy = true;
+}
+
+function writeErideStats(stats: ErideStats): void {
+	const seq = formatErideStatsReport(stats);
+	if (!seq) {
+		// Over eride's cap (a number near 2^53): skip rather than send a payload eride must
+		// reject, so the bar keeps its previous numbers.
+		logger.debug("eride stats payload rejected; keeping the previous numbers", { busy: stats.busy });
+		return;
+	}
+	writeTerminalSequence(seq);
+	runtime.statsEmitted = true;
+}
+
+/**
  * Clear eride's record for this window (empty payload) and latch reporting off.
  * Called on user quit and on the SIGINT/SIGTERM teardown; MUST NOT be called
  * on SIGHUP, terminal loss, crashes, or `/restart`.
  */
 export function clearErideRestore(): void {
 	if (!runtime.disposed) {
-		if (runtime.active && erideRestoreEnabled() && process.stdout.isTTY && !isTerminalHeadless()) {
-			writeTerminalSequence(formatErideRestoreClear());
+		if (erideRestoreEnabled() && process.stdout.isTTY && !isTerminalHeadless()) {
+			if (runtime.active) writeTerminalSequence(formatErideRestoreClear());
+			// End the stats view too, so the bar's icon and numbers drop even when the
+			// restore record never materialized (no --restore announcement to clear).
+			if (runtime.statsEmitted) writeTerminalSequence(formatErideStatsClear());
 		}
 		runtime.active = false;
 		runtime.reportedKey = undefined;
+		runtime.statsAt = undefined;
+		runtime.statsBusy = false;
+		runtime.statsEmitted = false;
 		runtime.disposed = true;
 		runtime.source = undefined;
 	}
@@ -160,4 +256,7 @@ export function resetErideRestoreForTests(): void {
 	runtime.reportedKey = undefined;
 	runtime.active = false;
 	runtime.disposed = false;
+	runtime.statsAt = undefined;
+	runtime.statsBusy = false;
+	runtime.statsEmitted = false;
 }

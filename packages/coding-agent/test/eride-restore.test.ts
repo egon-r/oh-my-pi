@@ -5,14 +5,19 @@ import {
 	ERIDE_RESTORE_ENV,
 	formatErideRestoreClear,
 	formatErideRestoreReport,
+	formatErideStatsClear,
+	formatErideStatsReport,
 	initErideRestore,
 	reportErideRestore,
+	reportErideStats,
 	resetErideRestoreForTests,
+	type ErideStats,
 } from "@oh-my-pi/pi-coding-agent/utils/eride-restore";
 import { captureTerminalWrites } from "./helpers/Ucodingagen27";
 import { setTerminalHeadless } from "@oh-my-pi/pi-utils";
 
 const OSC_PREFIX = "\x1b]7771;restore;";
+const STATS_PREFIX = "\x1b]7771;stats;";
 const ST = "\x1b\\";
 
 /** Decode an OSC 7771 payload with strict padded base64 (what eride must parse). */
@@ -215,5 +220,159 @@ describe("OSC 7771 eride restore reporting lifecycle", () => {
 		reportErideRestore();
 		expect(writes).toHaveLength(1);
 		expect(writes.every(seq => seq !== formatErideRestoreClear())).toBe(true);
+	});
+});
+
+describe("OSC 7771 eride stats encoder", () => {
+	it("frames busy/tps/ctx/ctx_max as padded-base64 JSON between OSC 7771 stats and ST", () => {
+		const stats: ErideStats = { busy: true, tps: 42.5, ctx: 61000, ctxMax: 200000 };
+		const seq = formatErideStatsReport(stats);
+		expect(seq).toBeDefined();
+		expect(seq!.startsWith(STATS_PREFIX)).toBe(true);
+		expect(seq!.endsWith(ST)).toBe(true);
+		expect(seq).toBe(
+			`${STATS_PREFIX}${Buffer.from(JSON.stringify({ busy: true, tps: 42.5, ctx: 61000, ctx_max: 200000 }), "utf8").toString("base64")}${ST}`,
+		);
+		// eride parses the field names strictly: ctx_max, snake case, in this order.
+		const payload = seq!.slice(STATS_PREFIX.length, -ST.length);
+		const parsed = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as Record<string, unknown>;
+		expect(Object.keys(parsed)).toEqual(["busy", "tps", "ctx", "ctx_max"]);
+		expect(parsed.ctx_max).toBe(200000);
+	});
+
+	it("frames the clear payload as the empty stats sequence", () => {
+		expect(formatErideStatsClear()).toBe(`${STATS_PREFIX}${ST}`);
+	});
+
+	it("rejects numbers eride would have to refuse", () => {
+		// Negative and non-finite numbers are ignored by eride's strict parser.
+		expect(formatErideStatsReport({ busy: true, tps: -1, ctx: 1, ctxMax: 1 })).toBeUndefined();
+		expect(formatErideStatsReport({ busy: true, tps: Number.NaN, ctx: 1, ctxMax: 1 })).toBeUndefined();
+		expect(formatErideStatsReport({ busy: true, tps: 1, ctx: -1, ctxMax: 1 })).toBeUndefined();
+		expect(formatErideStatsReport({ busy: true, tps: 1, ctx: 1, ctxMax: Number.POSITIVE_INFINITY })).toBeUndefined();
+	});
+});
+
+describe("OSC 7771 eride stats reporting lifecycle", () => {
+	let writes: string[];
+	let restoreTerminal: () => void;
+	let prevFlag: string | undefined;
+	let clock: ReturnType<typeof vi.spyOn>;
+
+	beforeEach(() => {
+		resetErideRestoreForTests();
+		prevFlag = process.env[ERIDE_RESTORE_ENV];
+		({ writes, restore: restoreTerminal } = captureTerminalWrites());
+		clock = vi.spyOn(Date, "now");
+		clock.mockReturnValue(1_000_000);
+	});
+
+	afterEach(() => {
+		resetErideRestoreForTests();
+		if (prevFlag === undefined) delete process.env[ERIDE_RESTORE_ENV];
+		else process.env[ERIDE_RESTORE_ENV] = prevFlag;
+		restoreTerminal();
+		clock.mockRestore();
+	});
+
+	function start() {
+		initErideRestore({
+			sessionFile: () => "/tmp/sessions/abc.jsonl",
+			cwd: () => "/tmp/work-a",
+			baseCmd: () => ["/usr/local/bin/omp"],
+			launchArgs: () => [],
+		});
+	}
+
+	const statsSeq = (stats: ErideStats) => formatErideStatsReport(stats)!;
+	const statsWrites = () => writes.filter(seq => seq.startsWith(STATS_PREFIX));
+
+	it("emits nothing without ERIDE_RESTORE=1 or before the session initializes", () => {
+		delete process.env[ERIDE_RESTORE_ENV];
+		start();
+		reportErideStats({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 });
+		expect(writes).toEqual([]);
+
+		resetErideRestoreForTests();
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		reportErideStats({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 });
+		expect(writes).toEqual([]);
+	});
+
+	it("caps streaming emissions at one per second and emits the first at once", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start();
+		const restoreWrites = writes.length;
+
+		reportErideStats({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 });
+		expect(statsWrites()).toEqual([statsSeq({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 })]);
+
+		// Half a second later: still capped.
+		clock.mockReturnValue(1_000_000 + 500);
+		reportErideStats({ busy: true, tps: 60, ctx: 1200, ctxMax: 200000 });
+		expect(statsWrites()).toHaveLength(1);
+
+		// Past the second: the newest numbers go out.
+		clock.mockReturnValue(1_000_000 + 1100);
+		reportErideStats({ busy: true, tps: 70, ctx: 1400, ctxMax: 200000 });
+		expect(statsWrites()).toEqual([
+			statsSeq({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 }),
+			statsSeq({ busy: true, tps: 70, ctx: 1400, ctxMax: 200000 }),
+		]);
+		expect(writes.length - restoreWrites).toBe(2); // nothing else was written
+	});
+
+	it("emits the idle edge once with busy:false and tps forced to 0, then nothing while idle", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start();
+		reportErideStats({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 });
+		clock.mockReturnValue(1_000_000 + 2000);
+
+		reportErideStats({ busy: false, tps: 50, ctx: 1000, ctxMax: 200000 });
+		expect(statsWrites()).toEqual([
+			statsSeq({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 }),
+			statsSeq({ busy: false, tps: 0, ctx: 1000, ctxMax: 200000 }),
+		]);
+
+		// Idle again (a second turn's end without a stream, a stray call): nothing.
+		clock.mockReturnValue(1_000_000 + 3000);
+		reportErideStats({ busy: false, tps: 0, ctx: 1000, ctxMax: 200000 });
+		expect(statsWrites()).toHaveLength(2);
+	});
+
+	it("starts a new stream at once after the idle edge", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start();
+		reportErideStats({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 });
+		clock.mockReturnValue(1_000_000 + 100);
+		reportErideStats({ busy: false, tps: 50, ctx: 1000, ctxMax: 200000 });
+		expect(statsWrites()).toHaveLength(2);
+
+		// The next turn is not throttled behind the previous stream's last emission.
+		clock.mockReturnValue(1_000_000 + 200);
+		reportErideStats({ busy: true, tps: 10, ctx: 1000, ctxMax: 200000 });
+		expect(statsWrites()[2]).toBe(statsSeq({ busy: true, tps: 10, ctx: 1000, ctxMax: 200000 }));
+	});
+
+	it("appends the stats clear to the exit clears only after stats were emitted", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start();
+
+		// No stats flowed: quit clears the restore record alone.
+		clearErideRestore();
+		expect(writes.every(seq => !seq.startsWith(STATS_PREFIX))).toBe(true);
+
+		// A fresh run streams and quits: the stats clear follows the restore clear.
+		resetErideRestoreForTests();
+		start();
+		writes.length = 0;
+		reportErideStats({ busy: false, tps: 0, ctx: 1000, ctxMax: 200000 });
+		expect(statsWrites()).toEqual([]); // idle without a stream: nothing
+
+		reportErideStats({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 });
+		clearErideRestore();
+		expect(writes[0]).toBe(statsSeq({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000 }));
+		expect(writes[1]).toBe(formatErideRestoreClear());
+		expect(writes[2]).toBe(formatErideStatsClear());
 	});
 });

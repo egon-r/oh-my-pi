@@ -67,7 +67,8 @@ import { toolEditMode } from "../../ui/tools/edit";
 import { PREVIEW_LIMITS, previewLine, TRUNCATE_LENGTHS } from "../../utils/render-utils";
 import { type RunFlowStatus, setRunStatus } from "../../utils/run-status";
 import { reportProgramResume } from "../../utils/program-resume";
-import { reportErideRestore } from "../../utils/eride-restore";
+import { reportErideRestore, reportErideStats } from "../../utils/eride-restore";
+import { calculateTokensPerSecond } from "../../utils/token-rate";
 import {
 	cfgCompletionNotify,
 	cfgDisplayCacheMissMarker,
@@ -1800,6 +1801,24 @@ export class EventController {
 		this.#retrySupersededAssistantQueue = [];
 	}
 
+	/**
+	 * The main session's turn stats for eride's tab bar (OSC 7771 `stats`, see
+	 * utils/eride-restore.ts): tok/s from the last assistant message while it streams and the
+	 * context usage, so the bar shows "how much is happening and how fast" per omp window.
+	 * `busy:false` reports the settled numbers once; the emission itself is gated and capped.
+	 */
+	#reportErideStats(busy: boolean): void {
+		const session = this.ctx.session;
+		const rate = busy ? calculateTokensPerSecond(session.messages, true) : null;
+		const usage = session.getContextUsage();
+		reportErideStats({
+			busy,
+			tps: rate ?? 0,
+			ctx: usage?.tokens ?? 0,
+			ctxMax: usage?.contextWindow ?? session.model?.contextWindow ?? 0,
+		});
+	}
+
 	async #handleAgentStart(_event: Extract<AgentSessionEvent, { type: "agent_start" }>): Promise<void> {
 		// A loop started before the interrupt landed; that abort ends this loop
 		// as a plain user interrupt. Only main's run waits on outside work.
@@ -1867,6 +1886,8 @@ export class EventController {
 		this.ctx.ensureWorkingRow();
 		reportProgramResume();
 		reportErideRestore();
+		// The turn's first stats: the bar's icon turns busy at once, tok/s follow with the deltas.
+		this.#reportErideStats(true);
 	}
 
 	async #handleMessageStart(event: Extract<AgentSessionEvent, { type: "message_start" }>): Promise<void> {
@@ -2271,6 +2292,8 @@ export class EventController {
 	async #handleMessageUpdate(event: Extract<AgentSessionEvent, { type: "message_update" }>): Promise<void> {
 		const generation = this.#dispatchGeneration;
 		this.#ensureWorkingLoaderWhileStreaming();
+		// Streaming continues: eride's bar follows at its own 1 Hz cap, so this is cheap here.
+		this.#reportErideStats(true);
 		if (!this.#vocalizedMessageUpdates.delete(event)) {
 			this.#vocalizeDelta(event);
 		}
@@ -3075,6 +3098,8 @@ export class EventController {
 		}
 		reportProgramResume();
 		reportErideRestore();
+		// The turn settled: one idle stats emission (busy:false, tps 0) for the bar.
+		this.#reportErideStats(false);
 		// This run may be extension-started while the main input loop remains
 		// asleep. Do not await session-idle from its own event.
 		if (this.ctx.shutdownRequested) this.ctx.requestShutdown();
