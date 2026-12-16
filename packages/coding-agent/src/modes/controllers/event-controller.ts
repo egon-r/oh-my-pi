@@ -11,7 +11,8 @@ import { extractTextContent } from "../../commit/utils";
 import { settings } from "../../config/settings";
 import type { PlanApprovalDetails } from "../../plan-mode/approved-plan";
 import type { AgentSessionEvent } from "../../session/agent-session";
-import { type AgentViewSession, isLocalAgentSession } from "../../session/agent-session-handle";
+import { type AgentViewSession, isAgentViewSession, isLocalAgentSession } from "../../session/agent-session-handle";
+import { AgentRegistry } from "../../registry/agent-registry";
 import { journalCompletion } from "../../session/model-usage-journal";
 import type { RequestTrace } from "../../session/request-trace";
 import type { WakeSources } from "../../session/agent-session-events";
@@ -638,6 +639,8 @@ export class EventController {
 	}
 
 	dispose(): void {
+		if (this.#statsTicker) clearInterval(this.#statsTicker);
+		this.#statsTicker = undefined;
 		this.#unwatchRequests?.();
 		this.#unwatchRequests = undefined;
 		this.#detachToolApprovalPreviewWaiter?.();
@@ -1801,22 +1804,55 @@ export class EventController {
 		this.#retrySupersededAssistantQueue = [];
 	}
 
+	/** Main's busy flag as the last stats report saw it; the 1 Hz ticker re-reads subagents against it. */
+	#statsMainBusy = false;
+	#statsTicker: ReturnType<typeof setInterval> | undefined;
+
 	/**
-	 * The main session's turn stats for eride's tab bar (OSC 7771 `stats`, see
-	 * utils/eride-restore.ts): tok/s from the last assistant message while it streams and the
-	 * context usage, so the bar shows "how much is happening and how fast" per omp window.
-	 * `busy:false` reports the settled numbers once; the emission itself is gated and capped.
+	 * The streaming subagents' summed tok/s (live meters of every non-main agent in the registry,
+	 * so detached and in-flight `task` runs count) and whether any is streaming. Earlier sessions'
+	 * agents in the global registry are not streaming, so they add nothing.
 	 */
-	#reportErideStats(busy: boolean): void {
+	#subagentStreams(): { streaming: boolean; tps: number } {
+		let streaming = false;
+		let tps = 0;
+		for (const ref of AgentRegistry.global().list()) {
+			const handle = ref.session;
+			if (ref.kind === "main" || !handle || !handle.isStreaming) continue;
+			streaming = true;
+			if (isAgentViewSession(handle)) tps += handle.tokenRate.rate() ?? 0;
+		}
+		return { streaming, tps };
+	}
+
+	/**
+	 * The turn stats for eride's tab bar (OSC 7771 `stats`, see utils/eride-restore.ts): tok/s
+	 * (main's last message while it streams, plus every streaming subagent's live rate) and the
+	 * main context usage, so the bar shows "how much is happening and how fast" per omp window.
+	 * The window counts as busy while main or any subagent streams; a 1 Hz ticker keeps the numbers
+	 * moving while only subagents run (no main event arrives then). `mainBusy:false` reports the
+	 * settled numbers once; the emission itself is gated and capped.
+	 */
+	#reportErideStats(mainBusy: boolean): void {
+		this.#statsMainBusy = mainBusy;
 		const session = this.ctx.session;
-		const rate = busy ? calculateTokensPerSecond(session.messages, true) : null;
+		const sub = this.#subagentStreams();
+		const busy = mainBusy || sub.streaming;
+		const mainRate = mainBusy ? calculateTokensPerSecond(session.messages, true) : null;
 		const usage = session.getContextUsage();
 		reportErideStats({
 			busy,
-			tps: rate ?? 0,
+			tps: (mainRate ?? 0) + sub.tps,
 			ctx: usage?.tokens ?? 0,
 			ctxMax: usage?.contextWindow ?? session.model?.contextWindow ?? 0,
 		});
+		if (busy && !this.#statsTicker) {
+			this.#statsTicker = setInterval(() => this.#reportErideStats(this.#statsMainBusy), 1000);
+			this.#statsTicker.unref?.();
+		} else if (!busy && this.#statsTicker) {
+			clearInterval(this.#statsTicker);
+			this.#statsTicker = undefined;
+		}
 	}
 
 	async #handleAgentStart(_event: Extract<AgentSessionEvent, { type: "agent_start" }>): Promise<void> {
