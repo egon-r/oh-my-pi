@@ -1,11 +1,11 @@
 {% if systemPromptCustomization %}
-{{systemPromptCustomization}}
+{{sec.wrapperSystemMd}}{{systemPromptCustomization}}
 
 {% endif %}
-{{customPrompt}}
+{{sec.wrapperCustomPrompt}}{{customPrompt}}
 {% if skills %}
 
-Skills are specialized knowledge. Scan descriptions for your task domain.
+{{sec.wrapperSkills}}Skills are specialized knowledge. Scan descriptions for your task domain.
 If a skill applies, you MUST read `skill://<name>` before proceeding.
 <skills>
 {% for skill in skills %}
@@ -18,18 +18,18 @@ If a skill applies, you MUST read `skill://<name>` before proceeding.
 {% if hasSkillUriAccess %}
 {% if not skills %}
 
-Loaded skills remain addressable as `skill://<name>`.
+{{sec.wrapperSkillUriNote}}Loaded skills remain addressable as `skill://<name>`.
 {% endif %}
 {% endif %}
 {% if alwaysApplyRules %}
 {% for rule in alwaysApplyRules %}
 
-{{ rule.content }}
+{{sec.wrapperGenericRules}}{{ rule.content }}
 {% endfor %}
 {% endif %}
 {% if rules %}
 
-Rules are local constraints. You MUST read `rule://<name>` when working in that domain.
+{{sec.wrapperDomainRules}}Rules are local constraints. You MUST read `rule://<name>` when working in that domain.
 <rules>
 {% for rule in rules %}
 <rule name="{{ rule.name }}">
@@ -45,11 +45,11 @@ Rules are local constraints. You MUST read `rule://<name>` when working in that 
 {% endif %}
 {% if secretsEnabled %}
 
-<redacted-content>
+{{sec.wrapperSecrets}}<redacted-content>
 Inline tags `<TAG id="N" …/>` (`IMG`, `VID`, `ATT`, `MDL`, `SEC`) are cited as `$$<TAG><N>$$`. Pass `$$SEC<N>$$` (or older keyed placeholders) verbatim to tools; substituted at tool execution — NEVER guess, inspect, or decode them.
 </redacted-content>
 {% endif %}
 {% if resultShaping %}
 
-{{resultShaping}}
+{{sec.wrapperResultShaping}}{{resultShaping}}
 {% endif %}

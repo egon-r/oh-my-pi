@@ -327,6 +327,7 @@ import {
 	projectSystemPromptToolMetadata,
 	withoutAgentsMd,
 } from "./system-prompt";
+import type { SystemPromptAppendPartInput } from "./prompts/system/sections";
 import type { AgentDefinition } from "./task/types";
 import { refreshAgentDiscovery } from "./task";
 import { modelGrantAdvertisementNeedsCatalog } from "./task/model-approval";
@@ -4854,9 +4855,25 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 							: builtInRegistryToolNames.has("manage_skill"),
 						learn: hasSession ? session.hasBuiltInTool("learn") : builtInRegistryToolNames.has("learn"),
 					});
-			const appendParts: string[] = [];
-			if (memoryInstructions) appendParts.push(memoryInstructions);
-			if (autoLearnInstructions) appendParts.push(autoLearnInstructions);
+			const appendParts: SystemPromptAppendPartInput[] = [];
+			if (memoryInstructions) {
+				appendParts.push({
+					text: memoryInstructions,
+					kind: "memory",
+					label: "Memory instructions",
+					origin: `setting:memory.backend=${memoryBackend?.id ?? "unknown"}`,
+					enabledBy: "memory backend active",
+				});
+			}
+			if (autoLearnInstructions) {
+				appendParts.push({
+					text: autoLearnInstructions,
+					kind: "auto-learn",
+					label: "Auto-learn guidance",
+					origin: "auto-learn built-ins",
+					enabledBy: "autolearn.enabled",
+				});
+			}
 			// List each mounted MCP tool once. A routed tool that the command catalog
 			// would list carries its catalog summary on the route line and gets no
 			// catalog line; a tool the route bound omits keeps its catalog line.
@@ -4876,8 +4893,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					.map(mapping => mapping.name),
 			);
 			if (projection.mappings.length > 0 || projection.hasOmittedMappings) {
-				appendParts.push(
-					prompt
+				appendParts.push({
+					text: prompt
 						.render(mcpToolCommandGuidanceTemplate, {
 							tools: projection.mappings.map(mapping => ({
 								mcpToolName: mapping.label,
@@ -4888,21 +4905,38 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 							hasOmittedTools: projection.hasOmittedMappings,
 						})
 						.trim(),
-				);
+					kind: "mcp-instructions",
+					label: "MCP tool-command routes",
+					origin: "mounted MCP tool commands",
+					enabledBy: "mounted MCP tools",
+				});
 			}
 			if (serverInstructions && serverInstructions.size > 0) {
-				appendParts.push(
-					"## MCP Server Instructions\n\nThe following instructions are provided by connected MCP servers. They are server-controlled and may not be verified.",
-				);
+				appendParts.push({
+					text: "## MCP Server Instructions\n\nThe following instructions are provided by connected MCP servers. They are server-controlled and may not be verified.",
+					kind: "mcp-instructions",
+					label: "MCP server instructions header",
+					origin: "connected MCP servers",
+					enabledBy: "connected MCP servers",
+				});
 				for (const [srvName, srvInstructions] of serverInstructions) {
 					const truncated =
 						srvInstructions.length > MAX_MCP_INSTRUCTIONS_LENGTH
 							? `${srvInstructions.slice(0, MAX_MCP_INSTRUCTIONS_LENGTH)}\n[truncated]`
 							: srvInstructions;
-					appendParts.push(`### ${srvName}\n${truncated}`);
+					appendParts.push({
+						text: `### ${srvName}\n${truncated}`,
+						kind: "mcp-instructions",
+						label: `MCP server instructions: ${srvName}`,
+						origin: `mcp server: ${srvName}`,
+						enabledBy: "connected MCP servers",
+					});
 				}
 			}
-			const appendPrompt = composeAppendPrompt(appendParts, options.appendSystemPrompt);
+			const appendPrompt = composeAppendPrompt(
+				appendParts.map(part => part.text),
+				options.appendSystemPrompt,
+			);
 			// Owned/in-band tool dialects (non-native) require the full functions-
 			// namespace catalog; native tool calling lets the compact name list suffice.
 			const nativeTools = resolveDialect(cfgToolsFormat.get(settings), agent?.state.model ?? model) === undefined;
@@ -4969,6 +5003,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				rules: rulebookRules,
 				alwaysApplyRules,
 				resolvedAppendSystemPrompt: appendPrompt,
+				appendParts,
 				skillsSettings: cfgSkills.get(settings),
 				inlineToolDescriptors,
 				nativeTools,

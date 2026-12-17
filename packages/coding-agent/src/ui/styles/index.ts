@@ -33,6 +33,7 @@ import "./panels/cleanse-panel";
 import "./panels/codex-reset-fireworks";
 import "./panels/common";
 import "./panels/context-viewer";
+import "./panels/system-prompt-viewer";
 import "./panels/error-banner";
 import "./panels/extensions";
 import "./panels/hook-dialogs";

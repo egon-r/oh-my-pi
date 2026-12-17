@@ -36,6 +36,7 @@ import {
 } from "../utils/changelog";
 import { jobDisplayLabel } from "../async/job-label";
 import { buildContextReportText } from "./helpers/context-report";
+import { buildSystemPromptReportFromRuntime } from "./helpers/system-prompt-report";
 import { formatCoarseDuration } from "../modes/view-model/chrome/format";
 import { shortenEmbeddedPaths } from "../utils/render-utils";
 import { truncateToWidth } from "../utils/text-width";
@@ -729,6 +730,18 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 			await runtime.output(await buildContextReportText(runtime));
 		},
 		handleTui: thenClear(ctx => ctx.handleContextCommand()),
+	},
+	{
+		name: "systemprompt",
+		icon: "prompt",
+		description: "Show system prompt composition: per-section provenance and token counts",
+		acpDescription: "Show system prompt composition",
+		inlineHint: "[full | <n>]",
+		allowArgs: true,
+		handle: async (command, runtime) => {
+			await runtime.output(await buildSystemPromptReportFromRuntime(runtime, command.args));
+		},
+		handleTui: thenClear(ctx => ctx.handleSystemPromptCommand()),
 	},
 	{
 		name: "extensions",
