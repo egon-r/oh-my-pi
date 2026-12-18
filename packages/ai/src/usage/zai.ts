@@ -13,6 +13,7 @@ import { isRecord } from "../utils";
 import { buildUsageAmount, DAY_MS, HOUR_MS, usageStatus, WEEK_MS } from "./shared";
 
 const DEFAULT_ENDPOINT = "https://api.z.ai";
+const ZHIPU_DEFAULT_ENDPOINT = "https://open.bigmodel.cn";
 const QUOTA_PATH = "/api/monitor/usage/quota/limit";
 const MODEL_USAGE_PATH = "/api/monitor/usage/model-usage";
 const MONTH_MS = 30 * DAY_MS;
@@ -22,12 +23,12 @@ interface ZaiUsageDetail {
 	usage?: number;
 }
 
-function normalizeZaiBaseUrl(baseUrl?: string): string {
-	if (!baseUrl?.trim()) return DEFAULT_ENDPOINT;
+function normalizeZaiBaseUrl(baseUrl: string | undefined, fallback: string): string {
+	if (!baseUrl?.trim()) return fallback;
 	try {
 		return new URL(baseUrl.trim()).origin;
 	} catch {
-		return DEFAULT_ENDPOINT;
+		return fallback;
 	}
 }
 
@@ -206,7 +207,7 @@ function rankZaiRequestLimits(report: UsageReport): UsageLimit[] {
 }
 
 async function fetchZaiUsage(params: UsageFetchParams, ctx: UsageFetchContext): Promise<UsageReport | null> {
-	if (params.provider !== "zai") return null;
+	if (params.provider !== "zai" && params.provider !== "zhipu-coding-plan") return null;
 	const credential = params.credential;
 	// Sign-in (oauth) stores the minted id.secret key in accessToken; the paste
 	// path stores it in apiKey. Both are the same raw key used verbatim as the
@@ -214,7 +215,10 @@ async function fetchZaiUsage(params: UsageFetchParams, ctx: UsageFetchContext): 
 	const token = credential.type === "oauth" ? credential.accessToken : credential.apiKey;
 	if (!token) return null;
 
-	const baseUrl = normalizeZaiBaseUrl(params.baseUrl);
+	const baseUrl = normalizeZaiBaseUrl(
+		params.baseUrl,
+		params.provider === "zhipu-coding-plan" ? ZHIPU_DEFAULT_ENDPOINT : DEFAULT_ENDPOINT,
+	);
 	const url = `${baseUrl}${QUOTA_PATH}`;
 	const headers: Record<string, string> = {
 		Authorization: token,
@@ -379,6 +383,15 @@ export const zaiUsageProvider: UsageProvider = {
 	fetchUsage: fetchZaiUsage,
 	supports: params =>
 		params.provider === "zai" &&
+		(params.credential.type === "oauth" ? Boolean(params.credential.accessToken) : Boolean(params.credential.apiKey)),
+};
+
+/** Account-wide quota windows for Zhipu (open.bigmodel.cn) Coding Plan keys; same monitor API as ZAI. */
+export const zhipuUsageProvider: UsageProvider = {
+	...zaiUsageProvider,
+	id: "zhipu-coding-plan",
+	supports: params =>
+		params.provider === "zhipu-coding-plan" &&
 		(params.credential.type === "oauth" ? Boolean(params.credential.accessToken) : Boolean(params.credential.apiKey)),
 };
 

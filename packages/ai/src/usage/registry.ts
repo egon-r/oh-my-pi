@@ -3,6 +3,7 @@ import type { CredentialRankingStrategy, UsageProvider } from "../usage";
 import { alibabaTokenPlanRankingStrategy, alibabaTokenPlanUsageProvider } from "./alibaba-token-plan";
 import { charmHyperUsageProvider } from "./charm-hyper";
 import { claudeRankingStrategy, claudeUsageProvider } from "./claude";
+import { deepseekUsageProvider } from "./deepseek";
 import { clinePassUsageProvider } from "./cline-pass";
 import { commandCodeRankingStrategy, commandCodeUsageProvider } from "./commandcode";
 import { cursorRankingStrategy, cursorUsageProvider } from "./cursor";
@@ -21,7 +22,7 @@ import { syntheticUsageProvider } from "./synthetic";
 import { umansUsageProvider } from "./umans";
 import { veniceUsageProvider } from "./venice";
 import { xaiOauthRankingStrategy, xaiOauthUsageProvider } from "./xai-oauth";
-import { zaiRankingStrategy, zaiUsageProvider } from "./zai";
+import { zaiRankingStrategy, zaiUsageProvider, zhipuUsageProvider } from "./zai";
 
 /** Resolves the usage-based ranking strategy for a provider. */
 export type RankingStrategyResolver = (provider: Provider) => CredentialRankingStrategy | undefined;
@@ -39,7 +40,9 @@ export const DEFAULT_USAGE_PROVIDERS: readonly UsageProvider[] = [
 	ollamaCloudUsageProvider,
 	claudeUsageProvider,
 	clinePassUsageProvider,
+	deepseekUsageProvider,
 	zaiUsageProvider,
+	zhipuUsageProvider,
 	umansUsageProvider,
 	opencodeGoUsageProvider,
 	githubCopilotUsageProvider,
@@ -73,6 +76,7 @@ const DEFAULT_RANKING_STRATEGIES = new Map<Provider, CredentialRankingStrategy>(
 	["kimi-code", kimiRankingStrategy],
 	["kimi-code-global", kimiRankingStrategy],
 	["zai", zaiRankingStrategy],
+	["zhipu-coding-plan", zaiRankingStrategy],
 	["opencode-go", opencodeGoRankingStrategy],
 	["xai-oauth", xaiOauthRankingStrategy],
 	["commandcode", commandCodeRankingStrategy],

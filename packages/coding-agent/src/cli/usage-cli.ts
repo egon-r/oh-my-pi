@@ -275,7 +275,7 @@ const UNIT_SUFFIX: Record<UsageUnit, string> = {
 function describeAmount(limit: UsageLimit): string {
 	const amount = limit.amount;
 	const parts: string[] = [];
-	const absoluteUnit = amount.unit !== "percent" && amount.unit !== "unknown";
+	const absoluteUnit = amount.unit !== "percent";
 	const fraction = resolveUsedFraction(limit);
 	if (absoluteUnit && amount.used !== undefined && amount.limit !== undefined) {
 		parts.push(

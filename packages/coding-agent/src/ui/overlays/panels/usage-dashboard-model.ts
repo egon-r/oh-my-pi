@@ -129,6 +129,7 @@ export function absoluteAmount(limits: readonly UsageLimit[]): string | undefine
 		if (!limits.every(limit => limit.amount.unit === unit)) return undefined;
 		const used = Math.max(0, ...limits.map(limit => limit.amount.used ?? 0));
 		if (unit === "usd") return `$${used.toFixed(2)} used`;
+		if (unit === "unknown") return `${used.toFixed(2)} used`;
 		return `${new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(used)} ${unit} used`;
 	}
 	return formatRemainingOnlyTotal(limits);

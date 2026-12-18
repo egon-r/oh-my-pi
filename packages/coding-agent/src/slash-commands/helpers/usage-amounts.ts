@@ -10,7 +10,7 @@ import { resolveUsedFraction, type UsageLimit } from "@oh-my-pi/pi-ai/usage";
  * only). Neither can fill a quota bar, so each renders as text instead.
  */
 function isAbsoluteUnit(limit: UsageLimit): boolean {
-	return limit.amount.unit !== "percent" && limit.amount.unit !== "unknown";
+	return limit.amount.unit !== "percent";
 }
 
 export function isUsedOnlyAbsoluteAmount(limit: UsageLimit): boolean {
@@ -42,6 +42,7 @@ const fractionalAmount = new Intl.NumberFormat("en-US", { maximumSignificantDigi
 
 function formatQuantity(value: number, unit: UsageLimit["amount"]["unit"], suffix: string): string {
 	if (unit === "usd") return `$${value.toFixed(2)} ${suffix}`;
+	if (unit === "unknown") return `${value.toFixed(2)} ${suffix}`;
 	const formatted = (Math.abs(value) < 1 ? fractionalAmount : compactAmount).format(value);
 	return `${formatted} ${unit} ${suffix}`;
 }

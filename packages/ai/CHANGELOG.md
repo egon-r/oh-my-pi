@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Usage reporting for Zhipu Coding Plan keys: `open.bigmodel.cn` serves Z.AI's quota API, so `/usage` shows GLM Coding Plan credit windows and plan tier for `zhipu-coding-plan` credentials.
+- DeepSeek usage reporting via the pay-as-you-go balance endpoint: one row per currency (granted/topped-up detail in report metadata), marked exhausted when DeepSeek blocks further requests.
+
 ## [19.4.10] - 2026-12-09
 
 ### Added
