@@ -101,7 +101,12 @@ describe("runSubprocess per-agent prewalk", () => {
 			settings: () => withSmol(s => cfgTaskPrewalk.set(s, true)),
 			armed: true,
 		},
-		{ name: "task.prewalk defaults off", agent: {}, settings: () => withSmol(), armed: false },
+		{
+			name: "task.prewalk can be switched off",
+			agent: {},
+			settings: () => withSmol(s => cfgTaskPrewalk.set(s, false)),
+			armed: false,
+		},
 		{
 			name: "task.prewalk leaves other bundled agents alone",
 			agent: { name: "sonic" },
@@ -337,6 +342,7 @@ describe("runSubprocess task.agentPrewalkAuto", () => {
 			credentialed.includes(provider) ? source(provider, sourceOptions) : undefined,
 		);
 		const settings = Settings.isolated({
+			"task.prewalk": false,
 			modelRoles: {
 				judge: options.openRouter ? "openrouter/~typesafe/jev-latest" : "typesafe/jev-1.14.0",
 				...(options.smol ? { smol: options.smol } : {}),
