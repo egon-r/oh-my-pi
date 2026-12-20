@@ -599,7 +599,6 @@
 
 ### Changed
 
-- `task.prewalk` now defaults on: the bundled generic `task` subagent plans on its own model and hands off to the `smol` role at its first edit/write; set `task.prewalk: false` to opt out
 - `omp update`, auto-update and the update notice install only builds whose signed build manifest verifies against Stencil's release key, taking the file's size and checksum from that manifest; a build without one is refused ([#22420](https://github.com/can1357/oh-my-pi/pull/22420) by [@H4vC](https://github.com/H4vC))
 - `omp update --force` no longer downgrades to an older build than the one running ([#22420](https://github.com/can1357/oh-my-pi/pull/22420) by [@H4vC](https://github.com/H4vC))
 

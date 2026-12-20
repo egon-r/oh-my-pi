@@ -6048,7 +6048,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// `task.agentPrewalk` settings override hands the subagent off to a
 			// fast/cheap target at its first edit/write — the same mechanism as the
 			// session-level --prewalk. The bundled generic `task` agent has no
-			// frontmatter default; the `task.prewalk` toggle (default on) arms it.
+			// frontmatter default; the `task.prewalk` toggle (default off) arms it.
 			// Resolution failures skip prewalk instead of failing the spawn. A per-call
 			// worker never switches models, so it never prewalks.
 			// `task.agentPrewalkAuto` (same "on"/"off"/pattern grammar; "on" targets

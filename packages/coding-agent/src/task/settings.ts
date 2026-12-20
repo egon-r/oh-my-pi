@@ -863,7 +863,7 @@ export const cfgTaskAgentAdvisor = register({
 export const cfgTaskPrewalk = register({
 	id: "task.prewalk",
 	type: "boolean",
-	default: true,
+	default: false,
 	ui: {
 		tab: "tasks",
 		group: "Subagents",
