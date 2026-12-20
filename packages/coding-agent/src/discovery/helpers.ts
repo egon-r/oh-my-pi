@@ -275,6 +275,8 @@ export interface ParsedAgentFields {
 	prewalk?: boolean | string;
 	/** `true` = advise with the default advisor-role model; string = advise with that model pattern. */
 	advisor?: boolean | string;
+	/** `strict` = refuse the spawn instead of substituting a model; absent or `default` = normal fallbacks. */
+	modelPolicy?: "strict" | "default";
 }
 
 /**
@@ -357,6 +359,18 @@ export function parseAgentFields(frontmatter: Record<string, unknown>): ParsedAg
 		const trimmed = frontmatter.advisor.trim();
 		if (trimmed) advisor = trimmed;
 	}
+	// model-policy: a guard, so a value that is neither "strict" nor "default" warns and stays strict rather
+	// than silently running loose; `true` is a natural way to write an opt-in guard. The frontmatter parser
+	// camelCases the `model-policy` key on read.
+	const rawModelPolicy = frontmatter.modelPolicy;
+	const modelPolicyText = typeof rawModelPolicy === "string" ? rawModelPolicy.trim().toLowerCase() : undefined;
+	let modelPolicy: "strict" | "default" | undefined;
+	if (rawModelPolicy === true || modelPolicyText === "strict") modelPolicy = "strict";
+	else if (rawModelPolicy === false || modelPolicyText === "default") modelPolicy = "default";
+	else if (modelPolicyText || (rawModelPolicy != null && typeof rawModelPolicy !== "string")) {
+		logger.warn("Invalid agent model-policy; treating as strict", { agent: name, value: rawModelPolicy });
+		modelPolicy = "strict";
+	}
 	const mcp = parseAgentMcp(frontmatter.mcp);
 	const autoloadSkills = parseArrayOrCSV(frontmatter.autoloadSkills)
 		?.map(s => s.trim())
@@ -386,6 +400,7 @@ export function parseAgentFields(frontmatter: Record<string, unknown>): ParsedAg
 		memory,
 		prewalk,
 		advisor,
+		modelPolicy,
 	};
 }
 

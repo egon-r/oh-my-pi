@@ -109,7 +109,6 @@ import { type CostCapRefusal, CostCapError, type CostGateApi } from "../session/
 import { type ContinuingSubagents, INTERRUPTED_TURN_ERROR } from "../session/exit-diagnostics";
 import { SKILL_PROMPT_MESSAGE_TYPE, usageContextTokens } from "../session/messages";
 import type { CompletionJournal } from "../session/model-usage-journal";
-import { canArmPrewalkHandoff } from "../session/prewalk";
 import { hasConversationalHistory, SessionManager } from "../session/session-manager";
 import type { SessionStorage } from "../session/session-storage";
 import { truncateTail } from "../tools/streaming-output";
@@ -146,7 +145,6 @@ import { TextTap } from "../job-widgets/text-tap";
 import { TOOLS_SOURCE_ID } from "../job-widgets/types";
 import { attributeSubagentError } from "./error-attribution";
 import { generateTaskLabel } from "./label";
-import { resolveAgentPrewalkDefault } from "./prewalk";
 import { isReadOnlyAgent } from "./read-only-policy";
 import {
 	appendWakeCacheLine,
@@ -181,9 +179,7 @@ import { yieldSectionShapes } from "./yield-assembly";
 import { assertPerCallModelApproved, PerCallModelError, type PerCallModelGrants } from "./model-approval";
 import { assembleYieldResult } from "./yield-sections";
 import {
-	cfgTaskPrewalk,
 	cfgTaskAgentMcp,
-	cfgTaskAgentPrewalk,
 	cfgTaskAgentPrewalkAuto,
 	cfgTaskSoftRequestBudgetNotice,
 	cfgTaskSoftRequestBudget,
@@ -218,6 +214,13 @@ import {
 	cfgCompactionThresholdPercent,
 	cfgCompactionThresholdTokens,
 } from "../session/context-settings";
+import {
+	agentDeclaresOwnModel,
+	strictPrewalkRefusal,
+	strictSubagentModelResolver,
+	unconditionalPrewalkPattern,
+} from "../fork/model-policy";
+import { resolveSubagentModelPolicy } from "../fork/model-policy-settings";
 
 export type { YieldItem } from "./task-details";
 
@@ -396,11 +399,14 @@ function resolveSubagentInheritedRetryFallbackChain(
 	settings: Settings,
 	modelRegistry: ModelRegistry,
 	role: string | undefined,
+	inheritDefault = true,
 ): string[] | undefined {
 	const configuredChains = cfgRetryFallbackChains.get(settings);
 	// An explicitly emptied role chain means "no fallbacks", not "inherit
 	// default" — mirrors expandDefaultRetryFallbackChains.
-	const fallbackChain = (role !== undefined ? configuredChains?.[role] : undefined) ?? configuredChains?.default;
+	const fallbackChain =
+		(role !== undefined ? configuredChains?.[role] : undefined) ??
+		(inheritDefault ? configuredChains?.default : undefined);
 	if (!Array.isArray(fallbackChain) || !fallbackChain.every(entry => typeof entry === "string")) {
 		return undefined;
 	}
@@ -5786,7 +5792,11 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			}
 			checkAbort();
 
-			if (options.perCallModelGrants) {
+			const modelPolicy = resolveSubagentModelPolicy(agent, settings);
+			const strictModelRules =
+				modelPolicy === "strict" && !options.perCallModelGrants && agentDeclaresOwnModel(agent, settings);
+			// A strict spawn is refused on what the registry knows, so it must not judge a cold registry.
+			if (options.perCallModelGrants || modelPolicy === "strict") {
 				await awaitAbortable(modelRegistry.awaitBackgroundRefresh());
 			}
 			const allowedProvider = cfgOffline.get(settings)
@@ -5803,8 +5813,12 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 							subagentSettings,
 							modelRegistry,
 							modelRole ?? resolveExplicitModelRole(modelPatterns, subagentSettings),
+							!strictModelRules,
 						)
 					: undefined;
+			const resolveSubagentModel = strictModelRules
+				? strictSubagentModelResolver(agent.name)
+				: resolveModelOverrideWithAuthFallback;
 			const {
 				model,
 				thinkingLevel: resolvedThinkingLevel,
@@ -5812,14 +5826,10 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				authFallbackUsed,
 				warning: modelResolutionWarning,
 			} = await awaitAbortable(
-				resolveModelOverrideWithAuthFallback(
-					modelPatterns,
-					options.parentActiveModelPattern,
-					modelRegistry,
-					settings,
-					id,
-					{ exactOnly: !!options.perCallModelGrants, allowedProvider },
-				),
+				resolveSubagentModel(modelPatterns, options.parentActiveModelPattern, modelRegistry, settings, id, {
+					exactOnly: !!options.perCallModelGrants,
+					allowedProvider,
+				}),
 			);
 			if (cfgOffline.get(settings) && !model) {
 				throw new Error("Offline mode: no subagent model is available on the active parent provider.");
@@ -5842,6 +5852,17 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					resolvedProvider: model.provider,
 					resolvedModel: model.id,
 				});
+			}
+			// G5 runs before the launch reservation and session file: a refused strict spawn leaves nothing behind.
+			if (modelPolicy === "strict") {
+				const refusal = strictPrewalkRefusal({
+					agent,
+					settings,
+					toolNames,
+					perCallModelGrants: options.perCallModelGrants,
+					modelRegistry,
+				});
+				if (refusal) throw refusal;
 			}
 			// Preflight skips these checks while the registry is cold, so hold the model
 			// a per-call child actually starts on to them before its session exists.
@@ -5998,13 +6019,12 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			const perCallModelGrants = options.perCallModelGrants;
 			let prewalk: Prewalk | undefined;
 			const judgmentUsage: JudgmentUsage[] = [];
-			const canPrewalk = !perCallModelGrants && (toolNames === undefined || canArmPrewalkHandoff(toolNames));
-			const unconditionalPattern = !canPrewalk
-				? undefined
-				: resolveAgentPrewalkPattern({
-						settingsOverride: cfgTaskAgentPrewalk.get(settings)[agent.name],
-						agentPrewalk: resolveAgentPrewalkDefault(agent, cfgTaskPrewalk.get(settings)),
-					});
+			const { canPrewalk, unconditionalPattern } = unconditionalPrewalkPattern({
+				agent,
+				settings,
+				toolNames,
+				perCallModelGrants,
+			});
 			const autoEntry =
 				unconditionalPattern === undefined && canPrewalk && !restrictToolNames
 					? cfgTaskAgentPrewalkAuto.get(settings)[agent.name]?.trim()

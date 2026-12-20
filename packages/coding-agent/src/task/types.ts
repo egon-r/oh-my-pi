@@ -318,6 +318,8 @@ export interface AgentDefinition {
 	prewalk?: boolean | string;
 	/** Advisor for spawned sessions of this agent: `true` = advise with the default advisor-role model, string = advise with that model pattern (optional `:level` suffix). Absent/`false` = no advisor. */
 	advisor?: boolean | string;
+	/** Model policy for spawned sessions of this agent: `strict` refuses the spawn instead of substituting a model. Absent or `default` keeps today's behavior. */
+	modelPolicy?: "strict" | "default";
 	source: AgentSource;
 	filePath?: string;
 }
