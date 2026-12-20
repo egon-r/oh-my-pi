@@ -192,7 +192,8 @@ async function startRun(options: {
 		artifactsDir,
 		delivered: () => deliveries.join("\n"),
 		deliveries,
-		peerReply: async () => (await peerInbox)?.body,
+		// The fork appends a `wake cache:` verdict line to every wake relay; the replies under test are the text above it.
+		peerReply: async () => (await peerInbox)?.body.replace(/\nwake cache: .*$/, ""),
 		mock,
 		/** Whether any request showed the model the peer's message. */
 		sawPeer: () => mock.calls.some(call => latestInput(call.context).includes(PEER_BODY)),
