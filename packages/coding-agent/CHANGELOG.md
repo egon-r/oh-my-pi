@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Fork default-off surfaces: 46 builtin slash commands (collab/sharing, voice and recording, experimental modes like `ratchet`/`tan`/`omfg`, workspace dirs, plugin and skill management, `git`/`commit`/`perf`, and the `clear`/`fresh`/`handoff`/`modelpreset` overlaps) are disabled on the TUI and ACP user surface — typing one shows `/<name> is disabled. Set OMP_ENABLE_SLASH=<name> to enable it.` and `OMP_ENABLE_SLASH=<name[,name…]|all>` re-enables at startup; disabled names stay reserved, and the settings panel plus `omp config list` hide the Collab, Speech, Mnemopi, Sharpshooter, Fireworks, Tiny Model and Privacy groups (anything those layers or an env var configure stays visible)
+
 ### Added
 
 - `/usage` renders unitless prepaid balances (e.g. DeepSeek CNY/USD balances) as plain amounts such as `9.61 left` instead of `no data`, in the CLI report, the TUI status line and the dashboard.

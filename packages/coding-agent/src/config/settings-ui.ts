@@ -2,6 +2,7 @@ import { SETTING_TABS, type SettingsDisplayEntry, type SettingsHost } from "./se
 import { isSettingsInitialized, Settings, settings } from "./settings";
 import { orderedSettings } from "./all-settings";
 import { type AnySetting, lookup } from "./registry";
+import { isSettingHiddenByPolicy } from "../fork/settings-policy";
 import { cfgPlanAutosave, cfgPlanEnabled } from "../plan-mode/settings";
 import {
 	cfgDefaultThinkingLevel,
@@ -80,6 +81,7 @@ export function createSettingsHost(): SettingsHost {
 		for (const setting of orderedSettings()) {
 			const ui = setting.ui;
 			if (ui?.tab !== tab) continue;
+			if (isSettingHiddenByPolicy(setting, settings)) continue;
 			const note = envNote(setting);
 			entries.push({
 				path: setting.id,

@@ -1,5 +1,6 @@
 import { clearSubmittedText, restoreDetachedDraft } from "./helpers/draft";
 import type { AutocompleteItem, SlashCommand } from "../autocomplete/autocomplete";
+import { disabledSlashCommandMessage, isSlashCommandDisabled } from "../fork/slash-policy";
 import { COLLAB_GUEST_ALLOWED_COMMANDS } from "../collab/guest";
 import { reportTextView } from "../modes/controllers/command-views";
 import type { InteractiveModeContext } from "../modes/types";
@@ -147,7 +148,7 @@ export function buildTuiBuiltinSlashCommands(
 	runtime: TuiSlashCommandRuntime,
 	runInline?: (name: string, argument?: string) => void,
 ): ReadonlyArray<TuiBuiltinSlashCommand> {
-	return BUILTIN_SLASH_COMMAND_DEFS.map(cmd => {
+	return BUILTIN_SLASH_COMMAND_DEFS.filter(cmd => !isSlashCommandDisabled(cmd)).map(cmd => {
 		const item = materializeTuiBuiltinSlashCommand(cmd, runtime);
 		const spec = BUILTIN_SLASH_COMMAND_LOOKUP.get(cmd.name)!;
 		if (runInline && spec.inline) {
@@ -223,6 +224,10 @@ async function dispatchBuiltinSlashCommand(
 ): Promise<string | boolean> {
 	const command = BUILTIN_SLASH_COMMAND_LOOKUP.get(parsed.name);
 	if (!command) return false;
+	if (isSlashCommandDisabled(command)) {
+		runtime.ctx.showStatus(disabledSlashCommandMessage(command.name));
+		return true;
+	}
 	if (parsed.args.length > 0 && !command.allowArgs) return false;
 	if (runtime.inline) {
 		if (!command.inline || command.name !== parsed.name) return false;
@@ -289,9 +294,10 @@ function promptOrConsumed(result: SlashCommandResult | void): string | true {
 	return result && "prompt" in result ? result.prompt : true;
 }
 
-/** Look up a unified spec by name or alias. Used by the ACP dispatcher. */
+/** Look up a unified spec by name or alias; disabled commands resolve to `undefined`. Used by the ACP dispatcher. */
 export function lookupBuiltinSlashCommand(name: string): SlashCommandSpec | undefined {
-	return BUILTIN_SLASH_COMMAND_LOOKUP.get(name);
+	const command = BUILTIN_SLASH_COMMAND_LOOKUP.get(name);
+	return command && !isSlashCommandDisabled(command) ? command : undefined;
 }
 
 export type { ParsedSlashCommand, SlashCommandResult, SlashCommandRuntime, SlashCommandSpec, TuiSlashCommandRuntime };

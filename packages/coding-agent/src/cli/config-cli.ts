@@ -2,6 +2,7 @@
 import { APP_NAME, getAgentDir, isRecord } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { orderedSettings } from "../config/all-settings";
+import { isSettingHiddenByPolicy } from "../fork/settings-policy";
 import { type AnySetting, lookup } from "../config/registry";
 import { Settings, settings } from "../config/settings";
 import { initXdg } from "./commands/init-xdg";
@@ -128,7 +129,9 @@ export async function runConfigCommand(cmd: ConfigCommandArgs): Promise<void> {
 }
 
 async function handleList(json: boolean | undefined): Promise<void> {
-	const entries = orderedSettings().map((setting): [AnySetting, unknown] => [setting, setting.get(settings)]);
+	const entries = orderedSettings()
+		.filter(setting => !isSettingHiddenByPolicy(setting, settings))
+		.map((setting): [AnySetting, unknown] => [setting, setting.get(settings)]);
 	if (json) return printEntries(entries, json);
 
 	console.log(chalk.bold("Settings:\n"));
