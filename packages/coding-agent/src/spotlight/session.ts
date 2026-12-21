@@ -6,7 +6,7 @@ import type { SessionManager } from "../session/session-manager";
 import intentField from "../prompts/spotlight/intent-field.md" with { type: "text" };
 import intentGuidance from "../prompts/spotlight/intent-guidance.md" with { type: "text" };
 import { createSpotlightClient, spotlightAllowed } from "./access";
-import type { SpotlightClient } from "./client";
+import type { ModelRegistry } from "../config/model-registry";
 import {
 	cfgSpotlightExperimentEnabled,
 	cfgSpotlightExperimentHoldout,
@@ -18,6 +18,7 @@ import { newShapeState, type ShapeState } from "./shape";
 import { ArtifactShapeSink, readArtifactText } from "./sink";
 import {
 	ALL_TOOLS,
+	type RankingClient,
 	SPOTLIGHT_ENTRY,
 	type SpotlightEntryType,
 	type SpotlightSession,
@@ -84,7 +85,7 @@ export function accessDeniedNotice(reason: string): string {
  * (lines already shown, cuts made) shaping reads and updates.
  */
 export class SpotlightExperiment implements SpotlightSession {
-	readonly client: SpotlightClient;
+	readonly client: RankingClient;
 	readonly thinking: SpotlightThinking;
 	readonly sink: ArtifactShapeSink;
 	shapeState: ShapeState = newShapeState();
@@ -99,7 +100,7 @@ export class SpotlightExperiment implements SpotlightSession {
 	readonly #random: () => number;
 
 	constructor(
-		client: SpotlightClient,
+		client: RankingClient,
 		thinking: SpotlightThinking,
 		sessionManager: SessionManager,
 		options: SpotlightExperimentOptions = {},
@@ -203,11 +204,13 @@ export function startSpotlightExperiment(
 	settings: Settings,
 	sessionManager: SessionManager,
 	getSessionProvider?: () => string | undefined,
+	getRegistry?: () => ModelRegistry | undefined,
 ): SpotlightExperiment | undefined {
 	if (!cfgSpotlightExperimentEnabled.get(settings)) return undefined;
 	const client = createSpotlightClient(settings, {
 		sessionProvider: getSessionProvider,
 		sessionId: () => sessionManager.getSessionId(),
+		registry: getRegistry?.(),
 	});
 	const experiment = new SpotlightExperiment(client, cfgSpotlightThinking.get(settings), sessionManager, {
 		holdout: cfgSpotlightExperimentHoldout.get(settings),
@@ -222,9 +225,12 @@ export function startSpotlightExperiment(
  * How `omp find` ranks filenames outside a session: Spotlight's handle when {@link spotlightAllowed}, else undefined
  * (the judge ranks). Nothing is journaled, since no session exists.
  */
-export function standaloneFindSpotlight(settings: Settings): Pick<SpotlightSession, "client" | "thinking"> | undefined {
+export function standaloneFindSpotlight(
+	settings: Settings,
+	registry?: ModelRegistry,
+): Pick<SpotlightSession, "client" | "thinking"> | undefined {
 	if (!spotlightAllowed(settings)) return undefined;
-	return { client: createSpotlightClient(settings), thinking: cfgSpotlightThinking.get(settings) };
+	return { client: createSpotlightClient(settings, { registry }), thinking: cfgSpotlightThinking.get(settings) };
 }
 
 /** The session's last journaled `spotlight:session` entry, as far as it is well-formed. */

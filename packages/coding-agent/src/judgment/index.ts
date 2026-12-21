@@ -102,6 +102,11 @@ export interface JudgmentUsage {
 export interface JudgeDeps {
 	settings: Settings;
 	registry: ModelRegistry;
+	/**
+	 * Model role the chain resolves (`judge` unless a caller names another, e.g. `spotlight`); the gate helpers
+	 * (`hasNativeJudge`, `judgeGateOpen`, …) stay on `judge`.
+	 */
+	role?: string;
 	/** The session's active model, appended when the judge role does not already route to it. */
 	sessionModel?: Model;
 	sessionId?: string;
@@ -196,6 +201,7 @@ interface RegistryWithRejections extends ModelRegistry {
 	[kRejectionListeners]?: Set<() => void>;
 	[kTimeouts]?: Map<string, number>;
 	[kRoleChain]?: {
+		role: string;
 		settings: Settings;
 		revision: number;
 		pool: Model[];
@@ -214,16 +220,24 @@ interface RegistryWithRejections extends ModelRegistry {
 function cachedJudgeRoleChain(
 	settings: Settings,
 	registry: RegistryWithRejections,
+	role: string,
 ): { pool: Model[]; roleChain: RoleChainCandidate[]; list: RoleChainCandidate[] } {
 	const now = Date.now();
 	const revision = settings.revision;
 	const cached = registry[kRoleChain];
-	if (cached && cached.settings === settings && cached.revision === revision && now < cached.expiresAt) {
+	if (
+		cached &&
+		cached.role === role &&
+		cached.settings === settings &&
+		cached.revision === revision &&
+		now < cached.expiresAt
+	) {
 		return cached;
 	}
-	const pool = roleCandidatePool("judge", settings, registry);
-	const roleChain = resolveRoleChain("judge", settings, pool);
+	const pool = roleCandidatePool(role, settings, registry);
+	const roleChain = resolveRoleChain(role, settings, pool);
 	const entry = {
+		role,
 		settings,
 		revision,
 		pool,
@@ -833,7 +847,7 @@ export class ChainJudge implements Judge {
 
 	#roleChains(): { roleChain: RoleChainCandidate[]; list: RoleChainCandidate[] } {
 		const { settings, registry, leadModel, purpose } = this.#deps;
-		const cached = cachedJudgeRoleChain(settings, registry);
+		const cached = cachedJudgeRoleChain(settings, registry, this.#deps.role ?? "judge");
 		const selector = leadModel?.trim();
 		if (!selector) return cached;
 		if (this.#lead?.source === cached) return this.#lead;
@@ -855,7 +869,9 @@ export class ChainJudge implements Judge {
 	#resolveCandidates(request?: JudgmentRequest): RoleChainCandidate[] {
 		// An explicit empty chain is an opt-out from implicit remote/session fallback.
 		const sessionModel =
-			cfgRetryFallbackChains.get(this.#deps.settings).judge?.length === 0 ? undefined : this.#deps.sessionModel;
+			(this.#deps.role ?? "judge") === "judge" && cfgRetryFallbackChains.get(this.#deps.settings).judge?.length === 0
+				? undefined
+				: this.#deps.sessionModel;
 		const resolved = this.#roleChains();
 		const restricted = cfgNoJudge.get(this.#deps.settings) || cfgOffline.get(this.#deps.settings);
 		if (restricted && !sessionModel?.provider) return [];

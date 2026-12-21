@@ -1,0 +1,10 @@
+{
+	"rank": {
+		"instructions": "Rate item `{{key}}` of `items`: how much of it the agent described by `task`, `said` and `intent` needs from the output of `source`, judged under `probe`.",
+		"criteria": [
+			"Dispensable: blank, boilerplate, a repeat of another item, or detail the agent already has.",
+			"Supporting: context that helps the agent understand the output or continue its task.",
+			"Essential: a key result, definition, error or fact the agent's task depends on."
+		]
+	}
+}

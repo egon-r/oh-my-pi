@@ -1,9 +1,8 @@
 import type { SpotlightRequestParams } from "../tools/details/spotlight";
 import { logger } from "@oh-my-pi/pi-utils";
-import type { SpotlightClient } from "./client";
 import { SpotlightError } from "./client";
 import { shapeProbeFor } from "./shape";
-import type { CallContext, Scorer, SpotlightThinking } from "./types";
+import type { CallContext, RankingClient, Scorer, SpotlightThinking } from "./types";
 
 /** The score-free coin's scorer: answers null without asking Spotlight, so the no-score rules decide the cut. */
 export const SCORE_FREE_SCORER: Scorer = { scoreFree: true, score: async () => null };
@@ -31,10 +30,10 @@ export class RecordingScorer implements Scorer {
 	readonly usage: ScorerUsage = { calls: 0, failures: 0, ms: 0, tokens: 0, costUsd: 0 };
 	/** What its requests sent besides the items (the same for every request of one result); unset until one is sent. */
 	params: SpotlightRequestParams | undefined;
-	readonly #client: SpotlightClient;
+	readonly #client: RankingClient;
 	readonly #thinking: SpotlightThinking;
 
-	constructor(client: SpotlightClient, thinking: SpotlightThinking) {
+	constructor(client: RankingClient, thinking: SpotlightThinking) {
 		this.#client = client;
 		this.#thinking = thinking;
 	}

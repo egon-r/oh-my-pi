@@ -78,7 +78,7 @@ import { modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/model
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
 import { isRecord, logger, prompt, toError, withLoopPhase } from "@oh-my-pi/pi-utils";
 import { createSpotlightClient } from "../spotlight/access";
-import type { SpotlightClient } from "../spotlight/client";
+import type { RankingClient } from "../spotlight/types";
 import { cfgSpotlightThinking } from "../spotlight/settings";
 import { StencilCredential } from "../stencil/credential";
 import * as snapcompact from "@oh-my-pi/snapcompact";
@@ -1357,7 +1357,7 @@ export class SessionMaintenance {
 						);
 			let candidates = collectAllShakeRegions(branchEntries, this.#tokenizer, config);
 			if (opts.toolResultsOnly) candidates = candidates.filter(region => region.kind === "toolResult");
-			let ownedClient: SpotlightClient | undefined;
+			let ownedClient: RankingClient | undefined;
 			const client = opts.spotlightClient ?? (ownedClient = this.#spotlightClient());
 			try {
 				ranking = await rankShakeRegionsWithSpotlight(branchEntries, candidates, {
@@ -1469,10 +1469,11 @@ export class SessionMaintenance {
 	 * A Spotlight client on the session's Stencil credential and model provider; the caller closes it. Ranks contextual
 	 * compaction and backs {@link probeSpotlightAccess}.
 	 */
-	#spotlightClient(): SpotlightClient {
+	#spotlightClient(): RankingClient {
 		return createSpotlightClient(this.#host.settings, {
 			sessionProvider: () => this.#model?.provider,
 			sessionId: () => this.#host.sessionManager.getSessionId(),
+			registry: this.#host.modelRegistry,
 			credential: new StencilCredential(this.#host.modelRegistry.authStorage),
 			timeoutMs: 30_000,
 		});

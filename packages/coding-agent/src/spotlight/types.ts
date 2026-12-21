@@ -1,9 +1,27 @@
 import type { SpotlightRank, SpotlightReason } from "../tools/details/spotlight";
-import type { SpotlightClient } from "./client";
+import type { SpotlightReply, SpotlightRequest } from "./client";
+
+/**
+ * What every Spotlight consumer needs of a ranker: Stencil Cloud's {@link SpotlightClient} or the model-backed
+ * {@link ModelRanker} (`packages/coding-agent/src/spotlight/model-ranker.ts`), chosen by
+ * {@link createSpotlightClient}.
+ */
+export interface RankingClient {
+	/** `model:<role selector>` for the model-backed ranker; the endpoint URL for Stencil Cloud's. */
+	readonly url: string;
+	readonly model: string;
+	rank(request: SpotlightRequest, signal?: AbortSignal, timeoutMs?: number): Promise<SpotlightReply>;
+	/** Called when the ranker gives up for want of a credential; the session shows the notice once. */
+	onCredentialMissing?: () => void;
+	/** Called with the reason when the ranking service refuses the account. */
+	onAccessDenied?: (message: string) => void;
+	probeAccess(): Promise<void>;
+	close(): void;
+}
 
 /**
  * Shared types of the Spotlight experiment: tool-output shaping for every tool's results, and file ranking in `find`,
- * both ranked by Stencil's Spotlight service (`POST /v1/spotlight`, {@link SpotlightClient}).
+ * both ranked by a Spotlight ranker (Stencil Cloud's `POST /v1/spotlight`, or the `spotlight` model role).
  *
  * With `spotlight.experiment.enabled`, every session shapes its tool output (code reads outlined, test logs cut to
  * failures, long docs to the needed sections, data dumps compacted, lines already seen collapsed, and any other result
@@ -193,7 +211,7 @@ export type SpotlightEntryType = (typeof SPOTLIGHT_ENTRY)[keyof typeof SPOTLIGHT
 
 /** The experiment's handle on one session, present on the tool session only while the experiment is enabled. */
 export interface SpotlightSession {
-	client: SpotlightClient;
+	client: RankingClient;
 	thinking: SpotlightThinking;
 	/** Appends a journal entry; a no-op for sessions that are not persisted. */
 	log(type: SpotlightEntryType, data: Record<string, unknown>): void;

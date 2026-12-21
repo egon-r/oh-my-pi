@@ -5,11 +5,15 @@
 import { stencilCloudUrl } from "@oh-my-pi/pi-catalog/wire/stencil-cloud";
 import { getAgentDbPath } from "@oh-my-pi/pi-utils";
 import { cfgNoSpotlight, cfgOffline } from "../config/auxiliary-model-policy";
+import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
+import type { JudgmentUsage } from "../judgment";
 import type { AuthStorage } from "../session/auth-storage";
 import { peekStencilAuth, type StencilCredential } from "../stencil/credential";
 import { SpotlightClient, spotlightAccess } from "./client";
+import { createModelRanker, spotlightModelRole } from "./model-ranker";
 import { cfgSpotlightExperimentEnabled, cfgSpotlightModel, cfgSpotlightTimeoutMs, cfgSpotlightUrl } from "./settings";
+import type { RankingClient } from "./types";
 
 /**
  * Whether settings permit Spotlight requests to `url`. Nothing calls Spotlight unless `spotlight.experiment.enabled`;
@@ -34,6 +38,13 @@ export interface CreateSpotlightClientOptions {
 	sessionProvider?: () => string | undefined;
 	/** The agent session id, read per request; omitted outside a session. */
 	sessionId?: () => string | undefined;
+	/**
+	 * The model registry, needed to rank through the `spotlight` model role; omitted, the role cannot resolve and
+	 * ranking goes to Stencil Cloud (or reports `no_credential` without a login).
+	 */
+	registry?: ModelRegistry;
+	/** Labels each model role ranking in the session's usage ledger. */
+	onUsage?: (usage: JudgmentUsage) => void;
 	/** Defaults to a {@link StencilCredential} on the stored stencil.so login. */
 	credential?: StencilCredential;
 	/** Defaults to `spotlight.timeoutMs`. */
@@ -44,9 +55,20 @@ export interface CreateSpotlightClientOptions {
  * A {@link SpotlightClient} on `settings`' endpoint and model, gated per request by {@link spotlightAllowed}, sharing
  * access verdicts with every omp process through agent.db.
  */
-export function createSpotlightClient(settings: Settings, options: CreateSpotlightClientOptions = {}): SpotlightClient {
+export function createSpotlightClient(settings: Settings, options: CreateSpotlightClientOptions = {}): RankingClient {
 	const url = cfgSpotlightUrl.get(settings);
 	const storage = settings.getStorage();
+	const role = spotlightModelRole(settings);
+	if (role && options.registry) {
+		return createModelRanker({
+			settings,
+			registry: options.registry,
+			sessionId: options.sessionId?.(),
+			onUsage: options.onUsage,
+			allowRequest: () => spotlightAllowed(settings, options.sessionProvider?.(), url),
+			timeoutMs: options.timeoutMs ?? cfgSpotlightTimeoutMs.get(settings),
+		});
+	}
 	return new SpotlightClient({
 		url,
 		model: cfgSpotlightModel.get(settings),
@@ -77,6 +99,7 @@ export function spotlightSessionAccess(
 ): SpotlightSessionAccess {
 	const url = cfgSpotlightUrl.get(settings);
 	if (!spotlightAllowed(settings, sessionProvider, url)) return "unavailable";
+	if (spotlightModelRole(settings)) return "granted";
 	const auth = peekStencilAuth(authStorage, env);
 	if (auth.status === "missing") return "unavailable";
 	if (auth.status === "unknown" || !auth.token) return "unknown";

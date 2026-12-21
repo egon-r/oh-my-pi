@@ -7,7 +7,9 @@ import chalk, { type ChalkInstance } from "@oh-my-pi/pi-utils/chalk";
 import { Settings } from "../config/settings";
 import { closeDaemonClient } from "../daemon/client";
 import { InternalUrlFilesystem } from "../internal-urls/url-filesystem";
+import { openStandaloneJudge, type StandaloneJudge } from "../judgment/standalone";
 import { createSpotlightClient, spotlightAllowed } from "../spotlight/access";
+import { ModelRanker, spotlightModelRole } from "../spotlight/model-ranker";
 import { SpotlightError } from "../spotlight/client";
 import { shapeProbeFor } from "../spotlight/shape";
 import { scorableLines } from "../spotlight/shape/run";
@@ -193,7 +195,12 @@ export async function runSpotCommand(cmd: SpotCommandArgs): Promise<void> {
 	const source = splitLines(read.text);
 	const query = cmd.query?.trim() ?? "";
 	const thinking = cfgSpotlightThinking.get(settings);
-	const client = createSpotlightClient(settings, { timeoutMs: RANK_TIMEOUT_MS });
+	const role = spotlightModelRole(settings);
+	let standalone: StandaloneJudge | undefined;
+	const client = role
+		? ((standalone = await openStandaloneJudge(cwd, "spot")),
+			new ModelRanker({ judge: standalone.judge, selector: role, defaultTimeoutMs: RANK_TIMEOUT_MS }))
+		: createSpotlightClient(settings, { timeoutMs: RANK_TIMEOUT_MS });
 	try {
 		const { items, align } = scorableLines(source);
 		const started = performance.now();
@@ -240,6 +247,7 @@ export async function runSpotCommand(cmd: SpotCommandArgs): Promise<void> {
 		process.exitCode = 1;
 	} finally {
 		client.close();
+		standalone?.close();
 		await closeDaemonClient();
 	}
 }

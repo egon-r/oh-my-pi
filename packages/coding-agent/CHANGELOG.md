@@ -8,6 +8,7 @@
 
 ### Added
 
+- Spotlight (tool-output shaping, `find` ranking, `spotlight` compaction, `omp spot`) can rank through a model instead of Stencil Cloud: assign `modelRoles.spotlight` (e.g. `local-judge/qwen3.5:9b:off`, or `@judge` to follow the judge role) and it scores each item through that role's judgment chain with no Stencil credential; leave the role unset to keep Stencil Cloud.
 - `/usage` renders unitless prepaid balances (e.g. DeepSeek CNY/USD balances) as plain amounts such as `9.61 left` instead of `no data`, in the CLI report, the TUI status line and the dashboard.
 - `/systemprompt` opens a dedicated overlay showing how the system prompt is composed: a stacked meter plus one row per section with kind, origin, enabled-by gate, token count, share and bar, a detail strip for the selection (origin, gate, block/range, preview), each section's full text on Enter, and the whole prompt via `f` — with sort (`s`), group by kind (`g`), kind filter (`k`), search (`/`, n/N), prev/next section (`[` `]`), copy (`y`/`Y`), and export to `<agentDir>/systemprompt-<timestamp>.md` (`e`). Non-TUI runs print the same breakdown as fixed-width text; `/systemprompt full` appends every section's text and `/systemprompt <n>` prints one section
 - A woken (re-activated) subagent reports its first response's prompt-cache verdict to its parent with each delivered result: one `wake cache:` line classifying the idle gap as hit, partial, or miss with the context size and idle time; providers that omit cache fields stay silent

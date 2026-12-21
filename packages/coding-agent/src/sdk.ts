@@ -3245,7 +3245,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const spotlightExperiment =
 			options.bindProcessState === false
 				? undefined
-				: startSpotlightExperiment(settings, sessionManager, () => toolSession.getActiveModel?.()?.provider);
+				: startSpotlightExperiment(
+						settings,
+						sessionManager,
+						() => toolSession.getActiveModel?.()?.provider,
+						() => modelRegistry,
+					);
 		if (spotlightExperiment) toolSession.spotlight = spotlightExperiment;
 		let browserPrelude: EvalPreludeDefinition | undefined;
 		let computerPrelude: EvalPreludeDefinition | undefined;

@@ -10,6 +10,8 @@ import { type ChainJudge, type JudgeDeps, resolveJudge, sharedJudgmentCache } fr
 
 export interface StandaloneJudge {
 	judge: ChainJudge;
+	/** The model registry the judge resolved from; lets other roles rank over the same credentials. */
+	registry: ModelRegistry;
 	/** The project settings the judge was resolved from, for the command's own options. */
 	settings: Settings;
 	/** Another judge over the same registry, session, and cache that tries `leadModel` first. */
@@ -39,6 +41,7 @@ export async function openStandaloneJudge(cwd: string, purpose: string): Promise
 		};
 		return {
 			judge: resolveJudge(deps),
+			registry,
 			settings,
 			leadJudge: leadModel => resolveJudge({ ...deps, leadModel }),
 			close: () => authStorage.close(),
