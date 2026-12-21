@@ -10,6 +10,7 @@ import type { Settings } from "../config/settings";
 import type { JudgmentUsage } from "../judgment";
 import type { AuthStorage } from "../session/auth-storage";
 import { peekStencilAuth, type StencilCredential } from "../stencil/credential";
+import { RerankRanker, rerankRoleModel } from "./rerank-ranker";
 import { SpotlightClient, spotlightAccess } from "./client";
 import { createModelRanker, spotlightModelRole } from "./model-ranker";
 import { cfgSpotlightExperimentEnabled, cfgSpotlightModel, cfgSpotlightTimeoutMs, cfgSpotlightUrl } from "./settings";
@@ -59,6 +60,14 @@ export function createSpotlightClient(settings: Settings, options: CreateSpotlig
 	const url = cfgSpotlightUrl.get(settings);
 	const storage = settings.getStorage();
 	const role = spotlightModelRole(settings);
+	const rerankModel = role ? rerankRoleModel(role) : undefined;
+	if (rerankModel) {
+		return new RerankRanker({
+			model: rerankModel,
+			allowRequest: () => spotlightAllowed(settings, options.sessionProvider?.(), url),
+			timeoutMs: options.timeoutMs ?? cfgSpotlightTimeoutMs.get(settings),
+		});
+	}
 	if (role && options.registry) {
 		return createModelRanker({
 			settings,

@@ -7,7 +7,7 @@ import type { SpotlightReply, SpotlightRequest } from "./client";
  * {@link createSpotlightClient}.
  */
 export interface RankingClient {
-	/** `model:<role selector>` for the model-backed ranker; the endpoint URL for Stencil Cloud's. */
+	/** `model:<role selector>` for the model-backed ranker, `rerank:<model>` for the local reranker's; the endpoint URL for Stencil Cloud's. */
 	readonly url: string;
 	readonly model: string;
 	rank(request: SpotlightRequest, signal?: AbortSignal, timeoutMs?: number): Promise<SpotlightReply>;

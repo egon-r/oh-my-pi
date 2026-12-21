@@ -214,7 +214,11 @@ export function batchBounds(items: readonly string[]): [number, number][] {
 }
 
 /** Runs `jobs` with at most `concurrency` in flight; the first failure aborts the rest and is rethrown. */
-async function runPool<T>(jobs: readonly T[], concurrency: number, run: (job: T) => Promise<void>): Promise<void> {
+export async function runPool<T>(
+	jobs: readonly T[],
+	concurrency: number,
+	run: (job: T) => Promise<void>,
+): Promise<void> {
 	const failure = Promise.withResolvers<never>();
 	const settled = Promise.withResolvers<void>();
 	let next = 0;
