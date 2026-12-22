@@ -706,7 +706,7 @@ export class ModelControls {
 	}
 
 	/** Timeout (ms) for per-turn auto-thinking classification before falling back. */
-	static readonly #AUTO_THINKING_TIMEOUT_MS = 4000;
+	static readonly #AUTO_THINKING_TIMEOUT_MS = 12000;
 
 	/**
 	 * Classify the current user turn and set the effective thinking level for it.
