@@ -70,6 +70,8 @@ export interface RerankServerHandle {
 	readonly model: string;
 	/** Marks the server as in use, deferring the owning process's idle shutdown. */
 	noteUsage(): void;
+	/** A ranker's request failed in transport: drop this server so the next ensure resolves a live one. */
+	markDead(): void;
 }
 
 /** Directory of the rerank assets inside the tiny-models cache. */
@@ -103,7 +105,15 @@ export function stopRerankServer(): void {
 async function startRerankServer(): Promise<RerankServerHandle> {
 	const baseUrl = `http://127.0.0.1:${RERANK_SERVER_PORT}`;
 	if (await healthyServer(baseUrl)) {
-		return { baseUrl, model: RERANKER_MODEL_NAME, noteUsage: () => {} };
+		// Another process's server: not ours to kill, but a dead one must not stay memoized.
+		return {
+			baseUrl,
+			model: RERANKER_MODEL_NAME,
+			noteUsage: () => {},
+			markDead: () => {
+				serverPromise = undefined;
+			},
+		};
 	}
 	const { binary, libraryDir, model } = await installServerAssets();
 	const logPath = path.join(rerankAssetsDir(), "server.log");
@@ -158,7 +168,7 @@ let killOwnedServer = (): void => {};
 
 function ownedServer(baseUrl: string, child: Bun.Subprocess<"ignore", number, number>): RerankServerHandle {
 	let idle: ReturnType<typeof setTimeout> | undefined;
-	const owner = { baseUrl, model: RERANKER_MODEL_NAME, noteUsage: resetIdle };
+	const owner = { baseUrl, model: RERANKER_MODEL_NAME, noteUsage: resetIdle, markDead: discardServer };
 	const exitListener = () => child.kill();
 	process.once("exit", exitListener);
 	killOwnedServer = () => {
@@ -174,6 +184,12 @@ function ownedServer(baseUrl: string, child: Bun.Subprocess<"ignore", number, nu
 			serverPromise = undefined;
 		}, RERANK_SERVER_IDLE_MS);
 		idle.unref?.();
+	}
+	/** The server is unreachable: drop it exactly like the idle timer would, so the next ranking re-ensures. */
+	function discardServer(): void {
+		logger.debug("spotlight: rerank server discarded after a failed request", { port: RERANK_SERVER_PORT });
+		killOwnedServer();
+		serverPromise = undefined;
 	}
 	resetIdle();
 	return owner;

@@ -149,6 +149,7 @@ async function rerank(
 		});
 	} catch (error) {
 		if (signal?.aborted) throw error;
+		handle.markDead();
 		logger.debug("spotlight: rerank request failed", { url: handle.baseUrl, error: String(error) });
 		throw new SpotlightError(`spotlight: rerank request failed: ${String(error)}`, 0, "transport");
 	}

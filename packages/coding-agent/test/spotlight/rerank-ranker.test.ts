@@ -4,13 +4,16 @@ import { rerankRoleModel, RerankRanker } from "../../src/spotlight/rerank-ranker
 import { RANK_BATCH_ITEMS } from "../../src/spotlight/model-ranker";
 import type { RerankServerHandle } from "../../src/spotlight/rerank-server";
 
-/** A healthy server handle that records noteUsage calls. */
-function stubHandle(noteUsageCalls: number[] = []): RerankServerHandle {
+/** A healthy server handle that records noteUsage and markDead calls. */
+function stubHandle(noteUsageCalls: number[] = [], markDeadCalls: number[] = []): RerankServerHandle {
 	return {
 		baseUrl: "http://127.0.0.1:8128",
 		model: "qwen3-reranker-0.6b",
 		noteUsage: () => {
 			noteUsageCalls.push(1);
+		},
+		markDead: () => {
+			markDeadCalls.push(1);
 		},
 	};
 }
@@ -223,6 +226,35 @@ describe("RerankRanker", () => {
 		expect(transport).toBeInstanceOf(SpotlightError);
 		expect((transport as SpotlightError).code).toBe("transport");
 		expect((transport as SpotlightError).status).toBe(0);
+	});
+
+	test("a transport failure marks the handle dead; an aborted request does not", async () => {
+		const markDeadCalls: number[] = [];
+		const ranker = new RerankRanker({ ensureServer: async () => stubHandle([], markDeadCalls) });
+
+		stubFetch([], [], () => Promise.reject(new TypeError("fetch failed")));
+		const transport = await ranker.rank(makeRequest(["a"])).then(
+			() => null,
+			err => err,
+		);
+		expect(transport).toBeInstanceOf(SpotlightError);
+		expect((transport as SpotlightError).code).toBe("transport");
+		expect((transport as SpotlightError).status).toBe(0);
+		expect(markDeadCalls).toHaveLength(1);
+
+		const controller = new AbortController();
+		stubFetch([], [], () => {
+			controller.abort();
+			return Promise.reject(new DOMException("aborted", "AbortError"));
+		});
+		const aborted = await ranker.rank(makeRequest(["a"]), controller.signal).then(
+			() => null,
+			err => err,
+		);
+		expect(aborted).toBeInstanceOf(SpotlightError);
+		expect((aborted as SpotlightError).code).toBe("transport");
+		expect((aborted as SpotlightError).status).toBe(0);
+		expect(markDeadCalls).toHaveLength(1);
 	});
 
 	test("a disabled policy gate refuses before any request", async () => {
