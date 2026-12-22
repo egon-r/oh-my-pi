@@ -49,19 +49,34 @@ export interface ErideAskRequest {
 	signal?: AbortSignal;
 }
 
-/** The wire line for a request, or undefined when it does not fit. */
+function askLine(window: string, title: string, message: string, options: readonly string[]): string {
+	return `window=${window} ask 0 ${[title, message, ...options].join("|")}`;
+}
+
+/**
+ * Option labels as the popup's buttons: each clipped to the button limit, in order, or none at all —
+ * more than MAX_OPTIONS, a label that clips to nothing, or a line that would not fit them all fall back
+ * to the buttonless request (eride then only offers "Go to window"). The reply a button produces is its
+ * clipped text, so callers map answers by this list's index, never by comparing against their own labels.
+ */
+export function fitAskOptions(window: string, req: Pick<ErideAskRequest, "title" | "message" | "options">): string[] {
+	const options = req.options ?? [];
+	if (options.length === 0 || options.length > MAX_OPTIONS) return [];
+	const clipped = options.map(label => field(label, OPTION_MAX));
+	if (!clipped.every(label => label.length > 0)) return [];
+	const line = askLine(window, field(req.title, TITLE_MAX), field(req.message ?? "", MESSAGE_MAX), clipped);
+	return Buffer.byteLength(line) <= LINE_MAX ? clipped : [];
+}
+
+/** The wire line for a request, or undefined when not even the title survives its clip. */
 export function buildAskLine(
 	window: string,
 	req: Pick<ErideAskRequest, "title" | "message" | "options">,
 ): string | undefined {
 	const title = field(req.title, TITLE_MAX);
 	if (!title) return undefined;
-	const options = req.options ?? [];
-	if (options.length > MAX_OPTIONS || !options.every(label => label.length > 0 && field(label, OPTION_MAX) === label))
-		return undefined;
-	const parts = [title, field(req.message ?? "", MESSAGE_MAX), ...options];
-	const line = `window=${window} ask 0 ${parts.join("|")}`;
-	return Buffer.byteLength(line) <= LINE_MAX ? line : undefined;
+	// Fitted options keep the line inside its limit; the buttonless remainder (title + message) always fits.
+	return askLine(window, title, field(req.message ?? "", MESSAGE_MAX), fitAskOptions(window, req));
 }
 
 /** What a reply means: the chosen option's text, or undefined for anything that leaves the decision to omp. */
@@ -81,7 +96,10 @@ export async function askEride(
 ): Promise<string | undefined> {
 	if (!isInEride(env) || req.signal?.aborted) return undefined;
 	const line = buildAskLine(env.ERIDE_WINDOW!, req);
-	if (!line) return undefined;
+	if (!line) {
+		logger.debug("eride ask: request does not fit the wire, no popup", { title: req.title });
+		return undefined;
+	}
 	const { promise, resolve } = Promise.withResolvers<string | undefined>();
 	let reply = "";
 	let socket: { end(): void } | undefined;
@@ -110,10 +128,12 @@ export async function askEride(
 				close() {
 					finish(parseAskReply(reply));
 				},
-				error() {
+				error(_s, error) {
+					logger.debug("eride ask: socket error", { error: String(error) });
 					finish(undefined);
 				},
-				connectError() {
+				connectError(_s, error) {
+					logger.debug("eride ask: connect failed", { error: String(error) });
 					finish(undefined);
 				},
 			},
@@ -127,8 +147,12 @@ export async function askEride(
 }
 
 export interface ErideRaceOptions<T> extends Omit<ErideAskRequest, "signal"> {
-	/** Maps a chosen button's text to the prompt's own answer; undefined: not an answer. */
-	pick?: (label: string) => T | undefined;
+	/**
+	 * Maps a chosen popup button to the prompt's own answer; undefined: not an answer. `label` is the
+	 * button's text as sent and `button` its index among the options that fit (`fitAskOptions`), so
+	 * callers index their own option list instead of matching clipped text.
+	 */
+	pick?: (label: string, button: number) => T | undefined;
 }
 
 /**
@@ -143,12 +167,16 @@ export async function raceWithEride<T>(
 	show: (signal: AbortSignal | undefined) => Promise<T>,
 ): Promise<T> {
 	if (!isInEride()) return show(signal);
+	// The buttons that fit; `pick` indexes this list, so clipped labels never desync the mapping.
+	const options = fitAskOptions(process.env.ERIDE_WINDOW!, opts);
 	const local = new AbortController();
 	const combined = signal ? AbortSignal.any([signal, local.signal]) : local.signal;
 	let picked: { value: T } | undefined;
-	void askEride({ title: opts.title, message: opts.message, options: opts.options, signal: combined }).then(label => {
+	void askEride({ title: opts.title, message: opts.message, options, signal: combined }).then(label => {
 		if (label === undefined || !opts.pick) return;
-		const value = opts.pick(label);
+		const button = options.indexOf(label);
+		if (button === -1) return;
+		const value = opts.pick(label, button);
 		if (value === undefined) return;
 		picked = { value };
 		local.abort();
@@ -179,14 +207,16 @@ export function createErideApprovalExtension(): ExtensionFactory {
 			pending.set(event.approvalId, hangUp);
 			const [title = `Allow tool: ${event.toolName}`, summary] = event.prompt.compact.split("\n");
 			const once = approvalOnceLabel(event.prompt);
+			// The buttons that fit, so a clipped `once` label still resolves the approval.
+			const options = fitAskOptions(process.env.ERIDE_WINDOW!, { title, message: summary, options: [once, "Deny"] });
 			void askEride({
 				title,
 				message: summary,
-				options: [once, "Deny"],
+				options,
 				signal: event.signal ? AbortSignal.any([event.signal, hangUp.signal]) : hangUp.signal,
 			}).then(label => {
 				pending.delete(event.approvalId);
-				if (label === once) ctx.resolveToolApproval(event.approvalId, "once");
+				if (label !== undefined && label === options[0]) ctx.resolveToolApproval(event.approvalId, "once");
 				else if (label === "Deny") ctx.resolveToolApproval(event.approvalId, "deny");
 			});
 		});

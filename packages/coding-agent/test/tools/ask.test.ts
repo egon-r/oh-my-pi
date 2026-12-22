@@ -23,6 +23,22 @@ import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 const restoreTheme = currentTheme();
 afterAll(() => setCurrentTheme(restoreTheme));
 
+// The ask dialog races an eride popup in eride-hosted shells, so tests here must never reach a real
+// eride socket; tests that need one start their own fake and set the variables themselves.
+const savedErideEnv: [string, string | undefined][] = [];
+beforeEach(() => {
+	for (const key of ["ERIDE_SOCKET", "ERIDE_WINDOW"] as const) {
+		savedErideEnv.push([key, process.env[key]]);
+		delete process.env[key];
+	}
+});
+afterEach(() => {
+	for (const [key, value] of savedErideEnv.splice(0)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+});
+
 // 1x1 transparent PNG.
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";

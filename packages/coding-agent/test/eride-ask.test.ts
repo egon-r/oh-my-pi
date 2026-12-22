@@ -5,16 +5,27 @@ import * as path from "node:path";
 import { askEride, buildAskLine, createErideApprovalExtension, parseAskReply, raceWithEride } from "../src/eride-ask";
 
 describe("eride ask wire", () => {
-	it("builds one pipe-separated line and refuses what cannot be buttons", () => {
+	it("builds one pipe-separated line, clipping or dropping options that cannot be buttons", () => {
 		expect(buildAskLine("3", { title: "Allow tool: bash", message: "rm -rf x", options: ["Approve", "Deny"] })).toBe(
 			"window=3 ask 0 Allow tool: bash|rm -rf x|Approve|Deny",
 		);
 		expect(buildAskLine("3", { title: "Pick" })).toBe("window=3 ask 0 Pick|");
 		// a separator or newline in free text is flattened, never smuggled in as a field
 		expect(buildAskLine("3", { title: "a|b\nc", message: "x|y" })).toBe("window=3 ask 0 a b c|x y");
-		expect(buildAskLine("3", { title: "t", options: ["a|b"] })).toBeUndefined();
-		expect(buildAskLine("3", { title: "t", options: ["1", "2", "3", "4", "5"] })).toBeUndefined();
-		expect(buildAskLine("3", { title: "t", options: ["x".repeat(33)] })).toBeUndefined();
+		// separators flatten inside option labels too; long labels clip to the button limit
+		expect(buildAskLine("3", { title: "t", options: ["a|b"] })).toBe("window=3 ask 0 t||a b");
+		expect(buildAskLine("3", { title: "t", options: ["x".repeat(33)] })).toBe(`window=3 ask 0 t||${"x".repeat(32)}`);
+		// a label that clips to nothing drops all buttons: a popup must not show a truncated choice
+		expect(buildAskLine("3", { title: "t", options: ["ok", "|"] })).toBe("window=3 ask 0 t|");
+		// more options than buttons, or a line too long for them: the buttonless request still goes out
+		expect(buildAskLine("3", { title: "t", options: ["1", "2", "3", "4", "5"] })).toBe("window=3 ask 0 t|");
+		expect(
+			buildAskLine("3", {
+				title: "T".repeat(80),
+				message: "m".repeat(300),
+				options: ["x".repeat(32), "y".repeat(32), "z".repeat(32), "w".repeat(32)],
+			}),
+		).toBe(`window=3 ask 0 ${"T".repeat(80)}|${"m".repeat(300)}`);
 		expect(buildAskLine("3", { title: "" })).toBeUndefined();
 	});
 

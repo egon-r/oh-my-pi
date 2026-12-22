@@ -14,6 +14,11 @@
 - A woken (re-activated) subagent reports its first response's prompt-cache verdict to its parent with each delivered result: one `wake cache:` line classifying the idle gap as hit, partial, or miss with the context size and idle time; providers that omit cache fields stay silent
 - In eride terminal windows (`ERIDE_RESTORE=1`), omp reports an OSC 7771 restore record (`argv` + `cwd`, resume included) as the session starts, switches, forks, or persists, and clears it on quit and on SIGINT/SIGTERM, so eride can relaunch the window exactly as left
 - Agent frontmatter `model-policy: strict` (or the `task.agentModelPolicy` record) makes a subagent refuse to spawn instead of silently running on the parent session's model: an unresolved role or selector, a model without working credentials, an unavailable prewalk target, or only the default fallback chain each fail the spawn with an error naming the agent and the fix
+
+### Fixed
+
+- `ask` now raises an eride popup in the interactive TUI instead of only in field-by-field prompts: a form that is exactly one single-pick choice shows its options as popup buttons (the Other row no longer suppresses them) and a button pick answers the form like the TUI pick; every other form gets a "Go to window" popup, as do choices with too many or over-long option labels (previously nothing was shown at all). The popup is withdrawn when the dialog is answered, the ask is aborted or its timeout submits. Non-eride behavior is unchanged.
+
 ## [19.8.6] - 2026-12-20
 
 ### Fixed
