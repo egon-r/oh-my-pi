@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | **Ready to implement.** Scope is frozen except for the open decisions in [`../pickup.md`](../pickup.md#5-open-decisions). |
+| Status | **Shipped** (commit `58a56bd0a4`); kept as the design record. Scope was frozen except for the open decisions in [`../pickup.md`](../pickup.md#5-open-decisions). |
 | Audience | The model implementing it. Read this whole file before editing. Then [`01-code-map.md`](01-code-map.md) for the exact sites and [`04-verification.md`](04-verification.md) to verify. |
 | Code baseline | Commit `c7f0145482` on `main` (2026-12-20). Site IDs such as `E12` refer to the code map. |
 | Size | Two new source files, two new test files, about 25 changed lines across six upstream files, four docs. |

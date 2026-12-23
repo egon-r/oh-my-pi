@@ -4,7 +4,7 @@ One design for two recorded pain points: subagents that silently run on the pare
 
 | | |
 | --- | --- |
-| Status | Increment 1 is specified and **ready to implement**. Increment 2 is **design only**. |
+| Status | Increment 1 is **shipped** (commit `58a56bd0a4`). Increment 2 is **design only**. |
 | Owner decision | 2026-12-20: "i agree" to one design in two increments; this package replaces the two earlier notes (history in section 9). |
 | Code baseline | Commit `c7f0145482` on `main`, fork version `19.4.11-egon.10`. Line numbers in the package are valid for that commit; every site also carries a verbatim anchor. |
 | Repository | `/home/egonr/Projects/oh-my-pi` (fork `egon-r/oh-my-pi` of `can1357/oh-my-pi`). |

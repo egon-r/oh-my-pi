@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Local Spotlight ranking (`modelRoles.spotlight: rerank:…`) now starts when another model already fills most of the GPU, and a ranking is retried once when its server stops midway.
 - `ask` now raises an eride popup in the interactive TUI instead of only in field-by-field prompts: a form that is exactly one single-pick choice shows its options as popup buttons (the Other row no longer suppresses them) and a button pick answers the form like the TUI pick; every other form gets a "Go to window" popup, as do choices with too many or over-long option labels (previously nothing was shown at all). The popup is withdrawn when the dialog is answered, the ask is aborted or its timeout submits. Non-eride behavior is unchanged.
 ## [19.8.12] - 2026-12-23
 
