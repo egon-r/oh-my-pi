@@ -4,6 +4,7 @@
 import * as path from "node:path";
 import { $env, APP_NAME } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
+import { applyCleanLaunch } from "../fork/clean-launch";
 import type { MotionMode } from "../config/motion-presets";
 import type { ServiceTierOpenAISettingValue } from "../config/service-tier";
 import type { StructuredSubagentSchemaMode } from "../task/task-details";
@@ -306,6 +307,7 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 	if (result.systemPrompt !== undefined && result.systemPromptTemplate !== undefined) {
 		throw new CliUsageError("--system-prompt and --system-prompt-template cannot be combined");
 	}
+	applyCleanLaunch(result);
 	return result;
 }
 

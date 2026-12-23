@@ -159,6 +159,10 @@ export const launchHelp = {
 		"no-context-files": Flags.boolean({ description: "Disable context files (AGENTS.md, CLAUDE.md, ...)" }),
 		export: Flags.string({ description: "Export session file to HTML and exit" }),
 		"no-title": Flags.boolean({ description: "Disable title auto-generation" }),
+		clean: Flags.boolean({
+			description:
+				"Bare session: no context files, rules, skills, extensions, MCP, memory, LSP or titles. Tools: read, bash, edit, write, grep, glob, or exactly --tools. Pair with --model <id>:<effort>",
+		}),
 		"spinner-interval": Flags.string({
 			description:
 				"Milliseconds between spinner frames (default 80, terminal title 250; 0 = static). Overrides tui.spinnerInterval and PI_SPINNER_INTERVAL for this run",
