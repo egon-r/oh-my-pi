@@ -41,17 +41,7 @@ import pragmaticPersonality from "./prompts/system/personalities/pragmatic.md" w
 import projectPromptTemplate from "./prompts/system/project-prompt.md" with { type: "text" };
 import systemPromptTemplate from "./prompts/system/system-prompt.md" with { type: "text" };
 import userAppendPromptTemplate from "./prompts/system/user-append.md" with { type: "text" };
-import {
-	type SystemPromptAppendPartInput,
-	locateAppendParts,
-	opaqueSystemPromptSection,
-	systemPromptSectionMarker,
-	systemPromptSectionMarkers,
-	systemPromptSectionSources,
-	type SystemPromptSectionFacts,
-	stripSystemPromptSectionMarkers,
-} from "./prompts/system/sections";
-import type { SystemPromptSection, SystemPromptSource, SystemPromptSources } from "./session/context-usage";
+import type { SystemPromptSource, SystemPromptSources } from "./session/context-usage";
 import type { ActiveRepoContext } from "./modes/view-model/status-line/host";
 import { resolveActiveRepoContext } from "./utils/active-repo-context";
 import { normalizePromptPath } from "./utils/prompt-path";
@@ -67,12 +57,6 @@ const PERSONALITY_SPECS: Record<Exclude<Personality, "none">, string> = {
 	pragmatic: pragmaticPersonality,
 };
 
-/** A PERSONALITY.md override with its path, so the prompt can attribute the personality section. */
-interface PersonalityOverride {
-	readonly text: string;
-	readonly path: string;
-}
-
 /**
  * Load the user-level PERSONALITY.md override for the system prompt's
  * personality block from `<agentDir>/PERSONALITY.md` (`~/.omp/agent` by
@@ -81,11 +65,11 @@ interface PersonalityOverride {
  * preset. Read failures other than a missing file warn instead of failing the
  * build.
  */
-async function loadPersonalityOverride(): Promise<PersonalityOverride | null> {
+async function loadPersonalityOverride(): Promise<string | null> {
 	const filePath = path.join(getAgentDir(), "PERSONALITY.md");
 	try {
 		const content = (await Bun.file(filePath).text()).trim();
-		if (content) return { text: content, path: filePath };
+		if (content) return content;
 		logger.warn("PERSONALITY.md is empty; using the configured personality preset", { path: filePath });
 	} catch (error) {
 		if (!isEnoent(error)) {
@@ -550,13 +534,6 @@ export interface BuildSystemPromptOptions {
 	appendSystemPrompt?: string;
 	/** Already-loaded append prompt text; bypasses path resolution. */
 	resolvedAppendSystemPrompt?: string;
-	/**
-	 * Provenance for the chunks composed into `resolvedAppendSystemPrompt` by
-	 * `composeAppendPrompt` (memory, auto-learn, MCP routes and instructions).
-	 * Purely metadata: the built prompt is identical without it; each part is
-	 * located inside the composed text and attributed within the append section.
-	 */
-	appendParts?: readonly SystemPromptAppendPartInput[];
 	/** Inline full tool descriptors in the system prompt. Default: false */
 	inlineToolDescriptors?: boolean;
 	/**
@@ -808,24 +785,18 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 	const resolvedCwd = cwd ?? getProjectDir();
 	let resolvedSystemPromptTemplate = options.systemPromptTemplate;
 	let templateFile: string | undefined;
-	let templateOrigin = "bundled template";
 	let resolvedCustomPromptInput = providedResolvedCustomPrompt;
-	let customPromptOrigin: string | undefined;
-	if (providedResolvedCustomPrompt !== undefined) customPromptOrigin = "customSystemPrompt option";
 	const hasExplicitCustomPrompt = customPrompt !== undefined || providedResolvedCustomPrompt !== undefined;
 	if (resolvedSystemPromptTemplate !== undefined && hasExplicitCustomPrompt) {
 		throw new Error("systemPromptTemplate cannot be combined with a literal custom system prompt");
 	}
-	if (options.systemPromptTemplate !== undefined) templateOrigin = "systemPromptTemplate option";
 	if (resolvedSystemPromptTemplate === undefined && !hasExplicitCustomPrompt) {
 		const override = await discoverSystemPromptOverride(resolvedCwd);
 		if (override?.kind === "template" && override.content !== undefined) {
 			resolvedSystemPromptTemplate = override.content;
 			templateFile = override.path;
-			templateOrigin = override.path;
 		} else if (override?.content !== undefined) {
 			resolvedCustomPromptInput = override.content;
-			customPromptOrigin = override.path;
 		}
 	}
 	const hasDiscoveredTemplate =
@@ -846,7 +817,6 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 			: undefined;
 	if (modelTemplatePath !== undefined) {
 		templateFile = expandTilde(modelTemplatePath);
-		templateOrigin = templateFile;
 		try {
 			const content = await Bun.file(templateFile).text();
 			if (content.trim()) resolvedSystemPromptTemplate = content;
@@ -969,15 +939,12 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 			: logger.time("resolveActiveRepoContext", () => resolveActiveRepoContext(resolvedCwd));
 	// "none" (explicit off — and every subagent and print run) omits the block and skips the file lookup.
 	const bundledPersonality = personality === "none" ? "" : PERSONALITY_SPECS[personality].trim();
-	let personalityOverridePath: string | undefined;
 	const personalityPromise: Promise<string> =
 		personality === "none"
 			? Promise.resolve("")
-			: logger.time("loadPersonalityOverride", loadPersonalityOverride).then(override => {
-					if (!override) return bundledPersonality;
-					personalityOverridePath = override.path;
-					return override.text;
-				});
+			: logger
+					.time("loadPersonalityOverride", loadPersonalityOverride)
+					.then(override => override ?? bundledPersonality);
 
 	const [
 		resolvedCustomPrompt,
@@ -1157,45 +1124,6 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 	const selectedTemplate = resolvedCustomPrompt
 		? customSystemPromptTemplate
 		: (resolvedSystemPromptTemplate ?? systemPromptTemplate);
-	if (customPromptOrigin === undefined && customPrompt !== undefined) {
-		customPromptOrigin = customPrompt.includes("\n") ? "customPrompt literal input" : `customPrompt: ${customPrompt}`;
-	}
-	const templateIsBundled = selectedTemplate === systemPromptTemplate;
-	// The bundled wrapper around a literal custom prompt carries markers too; only
-	// user-authored template text renders opaque.
-	const templateCarriesMarkers = templateIsBundled || selectedTemplate === customSystemPromptTemplate;
-	// An explicit eager-tasks mode lifts balanced/restrained wording to eager; gated has its own eager-tasks text.
-	const delegationTier = eagerTasks && delegationBias !== "gated" ? "eager" : delegationBias;
-	const sectionFacts: SystemPromptSectionFacts = {
-		toolListMode,
-		delegationTier,
-		eagerTasks,
-		eagerTasksAlways,
-		taskBatch,
-		scoutAvailable,
-		intentTracing: !!intentField,
-		secretsEnabled,
-		resultShaping: resultShaping.length > 0,
-		ovnfs: !!ovnfs,
-		autoQaEnabled,
-		subagent,
-		includeWorkspaceTree,
-		personality,
-		personalityOverridePath,
-		skillsCount: filteredSkills.length,
-		alwaysApplyRulesCount: injectedAlwaysApplyRules.length,
-		rulesCount: rules?.length ?? 0,
-		renderFeatures: [
-			renderMermaid ? "renderMermaid" : undefined,
-			renderSvg ? "renderSvg" : undefined,
-			renderEmbeds ? "renderEmbeds" : undefined,
-			autoGraph ? "autoGraph" : undefined,
-		].filter((feature): feature is string => feature !== undefined),
-		reactions,
-		templateOrigin,
-		templateIsBundled,
-		customPromptOrigin,
-	};
 	const environment = getEnvironmentInfo();
 	const data = {
 		systemPromptCustomization: effectiveSystemPromptCustomization,
@@ -1221,7 +1149,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		additionalWorkspaceRoots: additionalWorkspaceRoots.filter(d => path.resolve(d) !== path.resolve(resolvedCwd)),
 		model: includeModelInPrompt ? (model ?? "") : "",
 		// An explicit eager-tasks mode lifts balanced/restrained wording to eager; gated has its own eager-tasks text.
-		delegationTier,
+		delegationTier: eagerTasks && delegationBias !== "gated" ? "eager" : delegationBias,
 		personality: personalityBlock,
 		interactiveChrome,
 		intentTracing: !!intentField,
@@ -1250,8 +1178,6 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		// The guidance pastes it into shell commands: always single-quoted, so no path character splits or expands it.
 		ovnfs: ovnfs && quotePosixArgument(ovnfs),
 		subagent,
-		// Render-time section markers; stripped from the text right after the render (see below).
-		sec: systemPromptSectionMarkers(),
 	};
 	let rendered: prompt.TrackedRender;
 	try {
@@ -1272,28 +1198,11 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		resolvedSystemPromptTemplate = undefined;
 		rendered = prompt.renderTracked(systemPromptTemplate, data, sourceItems);
 	}
-	// The markers carry no text: stripping restores the marker-free render byte for byte.
-	const strippedBlock0 = stripSystemPromptSectionMarkers(rendered);
-	const systemPrompt = [strippedBlock0.text];
-	const sources = trackedSources(strippedBlock0, 0, sourceIdentities);
-	const sections: SystemPromptSection[] = templateCarriesMarkers
-		? systemPromptSectionSources(strippedBlock0, 0, strippedBlock0.text.length, 0, sectionFacts)
-		: [opaqueSystemPromptSection(0, strippedBlock0.text.length, "Custom template", templateOrigin)];
+	const systemPrompt = [rendered.text];
+	const sources = trackedSources(rendered, 0, sourceIdentities);
 	for (const prelude of evalPreludes) {
 		const guidance = prelude.guidance?.trim();
-		if (!guidance) continue;
-		const blockIndex = systemPrompt.length;
-		systemPrompt.push(guidance);
-		sections.push({
-			id: `section-prelude-${prelude.name}`,
-			kind: "guidelines",
-			label: `Eval prelude guidance (${prelude.name})`,
-			origin: `eval prelude: ${prelude.name}`,
-			enabledBy: prelude.name,
-			block: blockIndex,
-			start: 0,
-			end: guidance.length,
-		});
+		if (guidance) systemPrompt.push(guidance);
 	}
 	// Working-directory content (context files with their paths, workspace
 	// tree/roots, active repo) and session append text form one trailing
@@ -1301,54 +1210,28 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 	// different directories share the static prefix and the Anthropic head
 	// cache breakpoint lands right before this block.
 	const project = prompt.doc(projectPromptTemplate, { ...data, activeRepoContext: activeRepoContextPrompt });
-	if (resolvedAppendPrompt) {
-		project.block("append").append(`${systemPromptSectionMarker("append")}${resolvedAppendPrompt}`);
-	}
-	const projectRendered = prompt.renderDocumentTracked(project, sourceItems);
-	const strippedProject = stripSystemPromptSectionMarkers(projectRendered);
-	const projectPrompt = trimTracked({ text: strippedProject.text, ranges: strippedProject.ranges });
+	if (resolvedAppendPrompt) project.block("append").append(resolvedAppendPrompt);
+	const projectPrompt = trimTracked(prompt.renderDocumentTracked(project, sourceItems));
 	if (projectPrompt.text) {
-		const projectBlockIndex = systemPrompt.length;
-		sources.push(...trackedSources(projectPrompt, projectBlockIndex, sourceIdentities));
+		sources.push(...trackedSources(projectPrompt, systemPrompt.length, sourceIdentities));
 		systemPrompt.push(projectPrompt.text);
-		// The trailing `{% slot append %}` marker can sit inside the block's
-		// trimmed-away tail when nothing (or only whitespace) was appended.
-		const projectLead = strippedProject.text.length - strippedProject.text.trimStart().length;
-		if (templateCarriesMarkers) {
-			sections.push(
-				...systemPromptSectionSources(
-					strippedProject,
-					projectBlockIndex,
-					projectPrompt.text.length,
-					projectLead,
-					sectionFacts,
-				),
-			);
-			const appendIndex = sections.findIndex(
-				section => section.id === "section-append" && section.block === projectBlockIndex,
-			);
-			if (appendIndex >= 0) {
-				const parts = locateAppendParts(resolvedAppendPrompt ?? "", options.appendParts);
-				sections[appendIndex] = { ...sections[appendIndex]!, parts: parts.length > 0 ? parts : undefined };
-			}
-		}
 	}
 
 	// Claim delivery only when the rendered block 0 actually carries the tool-command
 	// catalog, so a template that references {{toolCommandDocs}} keeps mount-notice
 	// dedupe while one that omits it stays honest.
 	const toolCommandCatalogNames =
-		!resolvedCustomPrompt && toolCommandDocs.length > 0 && strippedBlock0.text.includes(toolCommandDocs)
+		!resolvedCustomPrompt && toolCommandDocs.length > 0 && rendered.text.includes(toolCommandDocs)
 			? mountedCommands.map(mounted => mounted.name)
 			: undefined;
 	const toolCatalog =
-		catalogTools && !resolvedCustomPrompt && toolInventory.length > 0 && strippedBlock0.text.includes(toolInventory)
+		catalogTools && !resolvedCustomPrompt && toolInventory.length > 0 && rendered.text.includes(toolInventory)
 			? { text: toolInventory, tools: catalogTools }
 			: undefined;
 	return {
 		systemPrompt,
 		toolCommandCatalogNames,
 		toolCatalog,
-		sources: { blocks: systemPrompt.slice(), sources, sections },
+		sources: { blocks: systemPrompt.slice(), sources },
 	};
 }

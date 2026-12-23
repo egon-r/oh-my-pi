@@ -142,9 +142,6 @@ import { appInterruptKeys } from "../../config/keybindings/matchers";
 import { buildHotkeysMarkdown } from "../../ui/keys/hotkeys";
 import { actionKey } from "../../ui/keys/hints";
 import { ContextViewerModel, contextHead } from "../../ui/overlays/panels/context-viewer";
-import { SystemPromptViewerModel, systemPromptHead } from "../../ui/overlays/panels/system-prompt-viewer";
-import { buildSystemPromptView } from "../../session/system-prompt-view";
-import { shortenPath } from "../../utils/render-utils";
 import type { OverlayHandle } from "../../ui/shell/overlays";
 import { ExecRun } from "../../ui/transcript/exec-run";
 import {
@@ -158,7 +155,6 @@ import {
 	reportSheetView,
 	reportTextView,
 	successLineView,
-	systemPromptViewerView,
 } from "./command-views";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
@@ -1115,64 +1111,6 @@ export class CommandController {
 			mountedCommands: session.getToolCommandEntries(),
 		});
 		this.#showMarkdownPanel("Available Tools", tools);
-	}
-
-	async handleSystemPromptCommand(): Promise<void> {
-		const session = this.ctx.session;
-		const close = (): void => this.#closeReportSheet();
-		const size = this.ctx.shell.size;
-		const terminal = { columns: () => size().columns };
-		let model: SystemPromptViewerModel;
-		try {
-			const view = buildSystemPromptView(session);
-			if (view.rows.length === 0 && view.unsectioned.length === 0) {
-				this.ctx.showWarning("System prompt unavailable: no prompt has been built for this session.");
-				return;
-			}
-			model = new SystemPromptViewerModel(view, () => size().rows, close, terminal, {
-				onCopy: (text, label) => {
-					void copyToClipboard(text)
-						.then(() => this.ctx.showStatus(`${label} copied to clipboard`))
-						.catch(error => {
-							logger.warn("systemprompt copy failed", { error: String(error) });
-							this.ctx.showWarning(`Copy failed: ${error instanceof Error ? error.message : String(error)}`);
-						});
-				},
-				onExport: text => {
-					const filePath = path.join(
-						this.ctx.settings.getAgentDir(),
-						`systemprompt-${new Date().toISOString().replace(/[:.]/g, "-")}.md`,
-					);
-					Bun.write(filePath, text)
-						.then(() => this.ctx.showStatus(`Exported ${shortenPath(filePath)}`))
-						.catch(error => {
-							logger.warn("systemprompt export failed", { path: filePath, error: String(error) });
-							this.ctx.showWarning(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
-						});
-				},
-			});
-		} catch (error) {
-			logger.warn("systemprompt view failed", { error: error instanceof Error ? error.stack : String(error) });
-			model = SystemPromptViewerModel.forError(
-				error instanceof Error ? error.message : String(error),
-				() => size().rows,
-				close,
-				terminal,
-			);
-		}
-		// The viewer rebuilds its root as it changes view: its keys are taken on the sheet.
-		const { view, dispose } = createRoot(dispose => ({ dispose, view: systemPromptViewerView(model) }));
-		this.#clearReport();
-		this.#closeReportSheet();
-		this.#showSheet(view, dispose, {
-			// A full-screen page in a terminal; natively a sheet titled by the open state.
-			page: !this.ctx.shell.native(),
-			head: () => {
-				model.rev();
-				return systemPromptHead(model);
-			},
-			onKey: key => model.key(key.id),
-		});
 	}
 
 	async handleContextCommand(): Promise<void> {

@@ -7714,10 +7714,6 @@ export class InteractiveMode implements InteractiveModeContext {
 		return this.#commandController.handleContextCommand();
 	}
 
-	handleSystemPromptCommand(): Promise<void> {
-		return this.#commandController.handleSystemPromptCommand();
-	}
-
 	#vibeSessionTransitionBlocked(): boolean {
 		if (!this.vibeModeEnabled) return false;
 		this.showWarning("Exit vibe mode first.");

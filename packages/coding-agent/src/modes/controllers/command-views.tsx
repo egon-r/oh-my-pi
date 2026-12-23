@@ -9,8 +9,6 @@ import { ContextViewer, type ContextViewerModel } from "../../ui/overlays/panels
 import { HotkeysSheet, type HotkeysSheetProps } from "../../ui/overlays/panels/hotkeys-sheet";
 import { MoveOverlay, type MoveOverlayProps } from "../../ui/overlays/panels/move-overlay";
 import { ReportPanel, type ReportPanelProps } from "../../ui/overlays/panels/report-panel";
-import { SystemPromptViewer } from "../../ui/overlays/panels/system-prompt-viewer";
-import type { SystemPromptViewerModel } from "../../ui/overlays/panels/system-prompt-viewer";
 import "../../ui/styles/apps/screen/look";
 import { AnsiText } from "../../ui/transcript/ansi-text";
 
@@ -93,10 +91,6 @@ export function loaderView(message: string, onAbort: () => void): JSXNode {
 
 export function contextViewerView(model: ContextViewerModel): JSXNode {
 	return <ContextViewer model={model} />;
-}
-
-export function systemPromptViewerView(model: SystemPromptViewerModel): JSXNode {
-	return <SystemPromptViewer model={model} />;
 }
 
 export function moveOverlayView(props: MoveOverlayProps): JSXNode {

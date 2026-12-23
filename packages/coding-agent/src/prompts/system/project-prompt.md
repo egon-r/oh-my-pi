@@ -1,5 +1,5 @@
-{{sec.projectContext}}<project-context>
-{{sec.workstation}}<workstation>
+<project-context>
+<workstation>
 {% for environment_entry in environment %}
 - {{ environment_entry.label }}: {{ environment_entry.value }}
 {% endfor %}
@@ -7,7 +7,7 @@
 </workstation>
 
 {% if contextFiles %}
-{{sec.repoRules}}<repo-rules>
+<repo-rules>
 MUST follow these context files for all tasks:
 {% for context_file in contextFiles %}
 <file path="{{ context_file.path }}">
@@ -18,7 +18,7 @@ MUST follow these context files for all tasks:
 {% endif %}
 
 {% if agentsMdSearch.files %}
-{{sec.dirContext}}<dir-context>
+<dir-context>
 Some directories may have rules; deeper rules override higher ones.
 Before changes in these directories, MUST read:
 {% for context_path in agentsMdSearch.files %}
@@ -28,11 +28,11 @@ Before changes in these directories, MUST read:
 {% endif %}
 
 {% if contextFiles or agentsMdSearch.files %}
-{{sec.autoLoadNotice}}Context files above auto-loaded. NEVER `grep`/`glob` for `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, or similar agent/context files: relevant files already in context; others noise.
+Context files above auto-loaded. NEVER `grep`/`glob` for `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, or similar agent/context files: relevant files already in context; others noise.
 {% endif %}
 
 {% if includeWorkspaceTree and workspaceTree.rendered %}
-{{sec.workspaceTree}}<workspace-tree>
+<workspace-tree>
 Working-directory layout: newest mtime first; depth ≤ 3.
 {{workspaceTree.rendered}}
 {% if workspaceTree.truncated and "glob" in tools and "read" in tools %}
@@ -41,7 +41,7 @@ Some entries elided to shorten tree — use `{{toolRefs.glob}}`/`{{toolRefs.read
 </workspace-tree>
 {% endif %}
 {% if additionalWorkspaceRoots %}
-{{sec.workspaceRoots}}<workspace-roots>
+<workspace-roots>
 {% set pathTools %}
 {% for name in ["read", "grep", "glob", "edit"] if name in tools sep "/" %}`{{ toolRefs[name] }}`{% endfor %}
 {% endset %}
@@ -52,11 +52,11 @@ Additional workspace directories. This CURRENT workspace state supersedes worksp
 </workspace-roots>
 {% endif %}
 {% if activeRepoContext %}
-{{sec.activeRepoContext}}{{activeRepoContext}}
+{{activeRepoContext}}
 {% endif %}
 </project-context>
 
-{{sec.closingCritical}}<critical>
+<critical>
 - Each response MUST advance the task; completion only stopping condition.
 - MUST default to informed action; do not ask for confirmation when tools or repo context can answer.
 {% if subagent %}
