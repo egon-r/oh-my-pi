@@ -24,6 +24,7 @@ import * as execSettings from "../exec/settings";
 import * as evalSettings from "../eval/settings";
 import * as taskSettings from "../task/settings";
 import * as forkModelPolicySettings from "../fork/model-policy-settings";
+import * as forkUsageAnonymity from "../fork/usage-anonymity";
 import * as planModeSettings from "../plan-mode/settings";
 import * as goalsSettings from "../goals/settings";
 import * as titleSettings from "../utils/title-settings";
@@ -72,6 +73,7 @@ const DOMAINS: readonly Readonly<Record<string, unknown>>[] = [
 	evalSettings,
 	taskSettings,
 	forkModelPolicySettings,
+	forkUsageAnonymity,
 	planModeSettings,
 	goalsSettings,
 	titleSettings,

@@ -54,7 +54,7 @@ import {
 	startupSessionModelPreset,
 	unsavedModelPresetWarning,
 } from "./config/model-presets";
-import { formatModelSelectorValue, MAX_THINKING_SUFFIX_OPTIONS, splitThinkingSuffix } from "./config/model-selector";
+import { formatModelSelectorValue } from "./config/model-selector";
 import { registerDebugSignal } from "./debug/debug-request";
 import { sanitizeDisplayWarnings } from "./utils/render-utils";
 import {
@@ -831,9 +831,14 @@ async function runInteractiveMode(
 		if (setupWizard && setupScenes.length > 0) await setupWizard.runSetupWizard(mode, setupScenes);
 
 		const checkedVersionPromise = versionCheckPromise.catch(() => undefined);
-		await logger.time("InteractiveMode.renderInitialMessages", () =>
-			mode.renderInitialMessages({ preserveExistingChat: true }),
-		);
+		try {
+			await logger.time("InteractiveMode.renderInitialMessages", () =>
+				mode.renderInitialMessages({ preserveExistingChat: true }),
+			);
+		} finally {
+			// The resumed transcript is drawn: a pane Tern woke from hibernation shows it in place of the frozen one.
+			mode.shell.host?.releaseFirstFrame();
+		}
 		const notifyNewVersion = (newVersion: string): void => {
 			if (cfgStartupCheckUpdate.get(settings)) mode.showNewVersionNotification(newVersion);
 		};
@@ -1465,6 +1470,7 @@ function applyStartupScopedModels(
 					options.rebindModelAfterDiscovery = true;
 					if (!parsed.thinking && rememberedSpec.explicitThinkingLevel && rememberedSpec.thinkingLevel) {
 						options.thinkingLevel = rememberedSpec.thinkingLevel;
+						options.thinkingLevelFromSettings = true;
 					}
 				}
 			}
@@ -1476,6 +1482,7 @@ function applyStartupScopedModels(
 				options.model = first.model;
 				options.rebindModelAfterDiscovery = true;
 			}
+			if (options.model) options.modelFromSettings = true;
 		} else if (cliScope) {
 			// A CLI scope that matched nothing yet names extension/discovery models: defer the choice to
 			// the SDK's post-extension `modelPattern` resolution (#6694, #9220).
@@ -1498,6 +1505,7 @@ function applyStartupScopedModels(
 		!restoringSession
 	) {
 		options.thinkingLevel = startScoped.thinkingLevel;
+		options.thinkingLevelFromSettings = true;
 	}
 
 	if (first) options.scopedModels = toSessionScopedModels(scopedModels, activeSettings);
@@ -1516,15 +1524,6 @@ async function promptFileArg(value: string | undefined): Promise<string | undefi
 		if (isEnoent(error) || isEnotdir(error) || hasFsCode(error, "ENAMETOOLONG")) return undefined;
 		throw error;
 	}
-}
-
-/**
- * A missed `--model` defers to post-extension resolution unless it ends in a
- * thinking suffix (`id:high`). A colon that is part of the id (`auto:eea`,
- * `org/model:tag`) does not block it: an extension may register that id.
- */
-function thinkingSuffixBlocksDeferral(selector: string): boolean {
-	return selector.includes(":") && splitThinkingSuffix(selector, -1, MAX_THINKING_SUFFIX_OPTIONS).level !== undefined;
 }
 
 /**
@@ -1616,7 +1615,7 @@ export async function buildSessionOptions(
 	if (parsed.model) {
 		const provider = parsed.provider?.trim().toLowerCase() || modelSelectorProviderHint(parsed.model);
 		if (provider) await hydrateModelCaches(new Set([provider]));
-		const { base: selector, speed } = splitCliModelSpeed(parsed.model, modelRegistry.getAll());
+		const { base: selector, speed } = splitCliModelSpeed(parsed.model, () => modelRegistry.getAll());
 		if (speed) options.modelSpeed = speed;
 		const exact = provider
 			? tryResolveExplicitProviderCliModel(parsed.provider, selector, modelRegistry, disabledProviders)
@@ -1643,7 +1642,6 @@ export async function buildSessionOptions(
 		} else if (resolved.error) {
 			if (
 				parsed.provider &&
-				!thinkingSuffixBlocksDeferral(selector) &&
 				// Provider-level knowledge: a discovery provider may hold no rows until refresh.
 				(modelRegistry.hasProvider(parsed.provider) || modelRegistry.hasProvider(parsed.provider.toLowerCase()))
 			) {
@@ -1651,10 +1649,7 @@ export async function buildSessionOptions(
 				options.modelPattern = selector.toLowerCase().startsWith(`${parsed.provider.toLowerCase()}/`)
 					? selector
 					: `${parsed.provider}/${selector}`;
-			} else if (
-				!parsed.provider &&
-				((resolved.configuredPatterns?.length ?? 0) > 0 || !thinkingSuffixBlocksDeferral(selector))
-			) {
+			} else if (!parsed.provider) {
 				// Extensions may still register the model: defer resolution until they load.
 				options.modelPattern = selector;
 			} else {

@@ -62,6 +62,8 @@ const STRING_FIELDS = {
 	/** Open the session carrying this id (a lowercase UUID), or start one under it instead of a minted id. */
 	"--session-id": "sessionId",
 	"--export": "export",
+	/** Hidden: JSON argv array of the launcher wrapping omp, placed before omp in the OSC 7577 resume report. */
+	"--resume-prefix": "resumePrefix",
 	"--output-schema": "outputSchema",
 } as const;
 
@@ -114,6 +116,8 @@ const BOOLEAN_FIELDS = {
 	"--no-rules": "noRules",
 	"--no-context-files": "noContextFiles",
 	"--no-title": "noTitle",
+	/** Expands to the isolation switches above (`fork/clean-launch.ts`). */
+	"--clean": "clean",
 	/** RPC modes only: run extensions without a UI; `rpc-ui` tool UI remains enabled. */
 	"--no-ui": "noUi",
 	"--auto-approve": "autoApprove",

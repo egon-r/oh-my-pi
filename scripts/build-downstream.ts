@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Downstream release build for the native host: macOS arm64 release archives
- * and Linux x64 local builds. Requires Bun 1.4.4, installed workspace
+ * and Linux x64 local builds. Requires the Bun in .bun-version, installed workspace
  * dependencies (bun install --frozen-lockfile --ignore-scripts), Xcode command
  * line tools on macOS (codesign, tar), and HTTPS access to registry.npmjs.org
  * when the matching native addon is not already provisioned. No Rust toolchain
@@ -136,7 +136,10 @@ async function assertNativeSurface(host: DownstreamHost, version: string): Promi
 async function main(): Promise<void> {
 	const host = downstreamHost();
 	if (!host) throw new Error("Downstream builds require a native macOS arm64 or Linux x64 host");
-	if (Bun.version !== "1.4.4") throw new Error(`Expected Bun 1.4.4, got ${Bun.version}; select it with mise`);
+	const bunVersion = (await Bun.file(path.join(root, ".bun-version")).text()).trim();
+	if (Bun.version !== bunVersion) {
+		throw new Error(`Expected Bun ${bunVersion}, got ${Bun.version}; select it with mise`);
+	}
 	// The compiler embeds docs/**/*.md. Refuse local-only or edited docs so
 	// workstation notes cannot accidentally enter a public release binary.
 	await run(["git", "diff", "--quiet", "HEAD", "--", "docs"]);

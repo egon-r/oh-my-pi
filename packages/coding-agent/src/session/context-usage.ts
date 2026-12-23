@@ -137,11 +137,7 @@ export const EMPTY_STRING_PARTS: string[] = [];
 
 const EMPTY_TOOLS: readonly ContextTool[] = [];
 
-/**
- * A context file or skill located in a built system-prompt block. Its `kind`
- * stays the closed pair the /context viewer and status line consume; section
- * provenance with the wider kinds lives in {@link SystemPromptSection}.
- */
+/** A context file or skill located in a built system-prompt block. */
 export interface SystemPromptSource {
 	readonly id: string;
 	readonly kind: "instruction-files" | "skills";
@@ -154,77 +150,10 @@ export interface SystemPromptSource {
 	readonly end: number;
 }
 
-/** Where a system-prompt section beyond instruction files and skills came from. */
-export type SystemPromptSourceKind =
-	| "instruction-files"
-	| "skills"
-	/** One static section of a bundled template (or an opaque whole-prompt fallback). */
-	| "template-section"
-	/** The whole prompt from a user-authored template or literal custom prompt. */
-	| "custom-template"
-	/** User `--append-system-prompt` text (plus its framing header). */
-	| "append"
-	/** Memory backend developer instructions. */
-	| "memory"
-	/** Auto-learn guidance appended by the session. */
-	| "auto-learn"
-	/** MCP server instructions and mounted MCP route guidance. */
-	| "mcp-instructions"
-	/** Tool inventory (name list or inline catalog). */
-	| "tools"
-	/** Mounted tool-command catalog. */
-	| "tool-commands"
-	/** Workstation environment facts (OS, arch, model). */
-	| "env"
-	/** Feature notices: eval prelude guidance, result shaping, auto-QA. */
-	| "guidelines";
-
-/**
- * One section of a built prompt block, in `SystemPromptSources.sections`: the
- * sections partition each block's text, and each instruction-file/skill source
- * nests inside its section. `origin` is the file path, setting key, or input
- * the content came from; `enabledBy` names the setting, flag, or tool whose
- * presence puts the section in the prompt.
- */
-export interface SystemPromptSection {
-	readonly id: string;
-	readonly kind: SystemPromptSourceKind;
-	readonly label: string;
-	readonly origin?: string;
-	readonly enabledBy?: string;
-	/** Index of the built block holding this section. */
-	readonly block: number;
-	/** UTF-16 range of the section in that block. */
-	readonly start: number;
-	readonly end: number;
-	/** Sub-part attributions inside an append section, relative to the section's own text. */
-	readonly parts?: readonly SystemPromptAppendPart[];
-}
-
-/** One attributed chunk inside an append section: memory, auto-learn, MCP, or user text. */
-export interface SystemPromptAppendPart {
-	readonly id: string;
-	readonly kind: SystemPromptSourceKind;
-	readonly label: string;
-	readonly origin?: string;
-	readonly enabledBy?: string;
-	/** UTF-16 range of the part within the parent section's text. */
-	readonly start: number;
-	readonly end: number;
-}
-
 /** Sources paired with the blocks they were built into; valid only while those blocks are unchanged. */
 export interface SystemPromptSources {
 	readonly blocks: readonly string[];
 	readonly sources: readonly SystemPromptSource[];
-	/**
-	 * Per-section provenance: each block's sections partition its text in build
-	 * order, with each instruction-file/skill source nesting inside its section.
-	 * Kept separate from `sources` so the /context viewer and status line keep
-	 * counting instruction files and skills exactly as before. Absent for
-	 * prompts built before section tracking.
-	 */
-	readonly sections?: readonly SystemPromptSection[];
 }
 
 /** Attribution of built sources in an effective system prompt. */

@@ -142,9 +142,6 @@ import { appInterruptKeys } from "../../config/keybindings/matchers";
 import { buildHotkeysMarkdown } from "../../ui/keys/hotkeys";
 import { actionKey } from "../../ui/keys/hints";
 import { ContextViewerModel, contextHead } from "../../ui/overlays/panels/context-viewer";
-import { SystemPromptViewerModel, systemPromptHead } from "../../ui/overlays/panels/system-prompt-viewer";
-import { buildSystemPromptView } from "../../session/system-prompt-view";
-import { shortenPath } from "../../utils/render-utils";
 import type { OverlayHandle } from "../../ui/shell/overlays";
 import { ExecRun } from "../../ui/transcript/exec-run";
 import {
@@ -158,7 +155,6 @@ import {
 	reportSheetView,
 	reportTextView,
 	successLineView,
-	systemPromptViewerView,
 } from "./command-views";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
@@ -195,6 +191,7 @@ interface ForkTerminalDependencies {
  * (`--profile`, `--model`, `--thinking`, `--prompt-cache-key`) or that would
  * re-point it at a stale scope (`--config`/`--cwd`/`--provider`; the child
  * gets the effective overlays via `PI_CONFIG_FILES` and the session cwd).
+ * `--resume-prefix` names the parent's launcher wrapper, which the child does not run under.
  */
 const FORK_LAUNCH_OVERRIDES: Readonly<Record<string, true>> = {
 	"--config": true,
@@ -203,6 +200,7 @@ const FORK_LAUNCH_OVERRIDES: Readonly<Record<string, true>> = {
 	"--profile": true,
 	"--prompt-cache-key": true,
 	"--provider": true,
+	"--resume-prefix": true,
 	"--thinking": true,
 };
 
@@ -1115,64 +1113,6 @@ export class CommandController {
 			mountedCommands: session.getToolCommandEntries(),
 		});
 		this.#showMarkdownPanel("Available Tools", tools);
-	}
-
-	async handleSystemPromptCommand(): Promise<void> {
-		const session = this.ctx.session;
-		const close = (): void => this.#closeReportSheet();
-		const size = this.ctx.shell.size;
-		const terminal = { columns: () => size().columns };
-		let model: SystemPromptViewerModel;
-		try {
-			const view = buildSystemPromptView(session);
-			if (view.rows.length === 0 && view.unsectioned.length === 0) {
-				this.ctx.showWarning("System prompt unavailable: no prompt has been built for this session.");
-				return;
-			}
-			model = new SystemPromptViewerModel(view, () => size().rows, close, terminal, {
-				onCopy: (text, label) => {
-					void copyToClipboard(text)
-						.then(() => this.ctx.showStatus(`${label} copied to clipboard`))
-						.catch(error => {
-							logger.warn("systemprompt copy failed", { error: String(error) });
-							this.ctx.showWarning(`Copy failed: ${error instanceof Error ? error.message : String(error)}`);
-						});
-				},
-				onExport: text => {
-					const filePath = path.join(
-						this.ctx.settings.getAgentDir(),
-						`systemprompt-${new Date().toISOString().replace(/[:.]/g, "-")}.md`,
-					);
-					Bun.write(filePath, text)
-						.then(() => this.ctx.showStatus(`Exported ${shortenPath(filePath)}`))
-						.catch(error => {
-							logger.warn("systemprompt export failed", { path: filePath, error: String(error) });
-							this.ctx.showWarning(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
-						});
-				},
-			});
-		} catch (error) {
-			logger.warn("systemprompt view failed", { error: error instanceof Error ? error.stack : String(error) });
-			model = SystemPromptViewerModel.forError(
-				error instanceof Error ? error.message : String(error),
-				() => size().rows,
-				close,
-				terminal,
-			);
-		}
-		// The viewer rebuilds its root as it changes view: its keys are taken on the sheet.
-		const { view, dispose } = createRoot(dispose => ({ dispose, view: systemPromptViewerView(model) }));
-		this.#clearReport();
-		this.#closeReportSheet();
-		this.#showSheet(view, dispose, {
-			// A full-screen page in a terminal; natively a sheet titled by the open state.
-			page: !this.ctx.shell.native(),
-			head: () => {
-				model.rev();
-				return systemPromptHead(model);
-			},
-			onKey: key => model.key(key.id),
-		});
 	}
 
 	async handleContextCommand(): Promise<void> {
@@ -2528,7 +2468,7 @@ export class CommandController {
 				const method = completedCompactionMethod(result, effectiveMode);
 				// Shakes edit only the model context and append their own divider; the transcript stays.
 				if (method !== "shake" && method !== "spotlight") {
-					this.ctx.rebuildChatFromMessages();
+					this.ctx.rebuildChatFromMessages({ reuseRows: true });
 					// Rebuilding resets the transcript's emission ledger (#12140).
 					this.ctx.shell.host?.replayHistory({ preserveDock: true });
 				}
@@ -2772,14 +2712,16 @@ function resolveAggregateStatus(limits: UsageLimit[]): AggregateDisplayStatus {
 	return "exhausted";
 }
 
-function formatAggregateAmount(limits: UsageLimit[]): string {
+function formatAggregateAmount(limits: UsageLimit[], uiTheme: Theme): string {
 	const fractions = limits
 		.map(limit => resolveUsedFraction(limit))
 		.filter((value): value is number => value !== undefined);
 	if (fractions.length === limits.length && fractions.length > 0) {
-		const sum = fractions.reduce((total, value) => total + value, 0);
-		const avgRemaining = Math.max(0, ((limits.length - sum) / limits.length) * 100);
-		return `${formatNumber(avgRemaining)}% free`;
+		const avgUsed = fractions.reduce((total, value) => total + value, 0) / limits.length;
+		// Clamped per account: one past its limit takes nothing from what the others have left.
+		const avgFree = fractions.reduce((total, value) => total + Math.max(0, 1 - value), 0) / limits.length;
+		if (avgFree === 0 && avgUsed > 1) return uiTheme.fg("error", `${formatNumber(avgUsed * 100)}% used`);
+		return `${formatNumber(avgFree * 100)}% free`;
 	}
 
 	const amounts = limits
@@ -3109,7 +3051,9 @@ export function renderUsageReports(
 				group,
 				sortedLimits,
 				sortedReports,
-				amountText: formatAggregateAmount(sortedLimits),
+				amountText:
+					(sortedLimits.length === 1 && formatAllowance(sortedLimits[0]!)) ||
+					formatAggregateAmount(sortedLimits, uiTheme),
 			};
 		});
 

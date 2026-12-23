@@ -203,6 +203,7 @@ import {
 	cfgTaskMaxRecursionDepth,
 	cfgTaskAgentAdvisor,
 	cfgTaskAgentAccountPools,
+	cfgTaskCapEffortAtParent,
 	cfgTaskEnableLsp,
 	cfgTaskPendingJobs,
 	type TaskPendingJobs,
@@ -1674,6 +1675,8 @@ interface SubagentRunMonitor {
 	yieldTurnStopRequested(): boolean;
 	/** Resolves when the yield turn-stop session abort has settled (immediately when none fired). */
 	waitForYieldTurnStop(): Promise<void>;
+	/** Calls `listener` each time a yield or budget turn-stop fires, until the returned unsubscribe runs or the run finishes. */
+	onTurnStop(listener: () => void): () => void;
 	/**
 	 * While held, a successful terminal `yield` stops the free-running turn
 	 * (like a yield while something can still wake the run) instead of ending the run,
@@ -1821,6 +1824,10 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 	let yieldAcceptedAt: number | undefined;
 	let yieldTurnStopRequested = false;
 	let yieldTurnStopPromise: Promise<void> | null = null;
+	const turnStopListeners = new Set<() => void>();
+	const notifyTurnStop = () => {
+		for (const listener of turnStopListeners) listener();
+	};
 	/** Later steps remain: see {@link SubagentRunMonitor.holdForSteps}. */
 	let stepsHeld = false;
 	/** The latest yield reported an error (`status: "aborted"`). */
@@ -1952,6 +1959,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 					});
 				})
 			: Promise.resolve();
+		notifyTurnStop();
 	};
 
 	const failWithError = (message: string) => {
@@ -1978,6 +1986,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 					});
 				})
 			: Promise.resolve();
+		notifyTurnStop();
 	};
 
 	// Handle abort signal
@@ -2037,6 +2046,9 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		if (budgetStopRequested) {
 			return `Soft request budget exceeded (${progress.requests} requests; budget ${softRequestBudget})`;
 		}
+		// No abort was requested: the turn ended aborted on its own (e.g. a provider
+		// that stopped without an errorMessage), so nobody here can name a cause.
+		if (abortReason === undefined) return "Aborted with no reported cause";
 		return resolveSignalAbortReason();
 	};
 	const PROGRESS_COALESCE_MS = 150;
@@ -2985,6 +2997,12 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 				}
 			}
 		},
+		onTurnStop: listener => {
+			turnStopListeners.add(listener);
+			return () => {
+				turnStopListeners.delete(listener);
+			};
+		},
 		holdForSteps: (held: boolean) => {
 			stepsHeld = held;
 		},
@@ -3048,6 +3066,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		scheduleProgress,
 		finish: () => {
 			resolved = true;
+			turnStopListeners.clear();
 			listenerController.abort();
 			if (runtimeTimeoutId !== undefined) {
 				clearTimeout(runtimeTimeoutId);
@@ -3319,7 +3338,12 @@ async function driveSessionToResult(
 		// loop: a turn without a yield first waits for its run to end, then
 		// spends reminders only after there is nothing left to wait for.
 		// A yield also waits for the run to end; each delivered result
-		// supersedes the previous yield and demands a fresh one.
+		// supersedes the previous yield and demands a fresh one. A turn-stop
+		// that lands during either wait ends it early: after a yield, the
+		// branches below hand off or announce the jobs still running; after a
+		// budget stop, the ladder demands the forced final yield now, while
+		// jobs still run, instead of letting more wake turns spend requests
+		// past the budget before the run ends.
 		//
 		// A final yield while something can still wake the run (an owned
 		// background job, a live child agent, a queued peer message) is a
@@ -3358,6 +3382,20 @@ async function driveSessionToResult(
 					label,
 					error: err instanceof Error ? err.message : String(err),
 				});
+			}
+		};
+		const waitForRunEndOrTurnStop = async (): Promise<void> => {
+			checkAbort();
+			if (monitor.yieldTurnStopRequested()) return;
+			const wake = Promise.withResolvers<void>();
+			const unsubscribe = monitor.onTurnStop(wake.resolve);
+			let runEnd: Promise<void> | undefined;
+			try {
+				runEnd = session.waitForRunEnd();
+				await awaitAbortable(Promise.race([runEnd, wake.promise]));
+			} finally {
+				unsubscribe();
+				void runEnd?.catch(() => {});
 			}
 		};
 		const settle = async (): Promise<void> => {
@@ -3415,7 +3453,7 @@ async function driveSessionToResult(
 					break;
 				}
 				if (!yielded) {
-					await awaitAbortable(session.waitForRunEnd());
+					await waitForRunEndOrTurnStop();
 					continue;
 				}
 				if (!asyncPendingNoticeSent) {
@@ -3437,7 +3475,7 @@ async function driveSessionToResult(
 						continue;
 					}
 				}
-				await awaitAbortable(session.waitForRunEnd());
+				await waitForRunEndOrTurnStop();
 				// Results delivered before the run ended invalidated the
 				// recorded yield: the next iteration's ladder demands a fresh one.
 			}
@@ -3484,8 +3522,8 @@ async function driveSessionToResult(
 						// A real caller signal or the wall-clock timer carries a precise
 						// reason (signal.reason / "runtime limit exceeded"). An internal
 						// turn abort does NOT — prefer the assistant message's own
-						// errorMessage ("Request was aborted" or a specific stream error)
-						// over the misleading "Cancelled by caller".
+						// errorMessage ("Request was aborted" or a specific stream error),
+						// falling back to an unknown cause when it is blank.
 						abortReasonText ??= monitor.hasExplicitAbortReason()
 							? monitor.resolveAbortReasonText()
 							: lastAssistant.errorMessage?.trim() || monitor.resolveAbortReasonText();
@@ -5953,7 +5991,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// parent's effort runs at its floor instead of failing the spawn (see capEffortCeilingAtParent).
 			const taskCeiling =
 				options.effort !== undefined || options.perCallModelGrants ? taskEffortCeiling(settings) : undefined;
-			const parentThinking = options.parentThinkingLevel;
+			const parentThinking = cfgTaskCapEffortAtParent.get(settings) ? options.parentThinkingLevel : undefined;
 			const parentEffort =
 				parentThinking === ThinkingLevel.Off || parentThinking === ThinkingLevel.Inherit
 					? undefined

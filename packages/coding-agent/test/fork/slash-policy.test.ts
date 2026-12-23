@@ -38,7 +38,7 @@ describe("slash policy", () => {
 		expect(tui).not.toContain("collab");
 		expect(tui).not.toContain("tree");
 		expect(tui).toContain("new");
-		expect(tui).toContain("systemprompt");
+		expect(tui).toContain("context");
 		// Disabled names stay reserved: extensions and file commands cannot take them over.
 		for (const name of Object.keys(DEFAULT_DISABLED_SLASH_COMMANDS)) {
 			expect(BUILTIN_SLASH_COMMAND_RESERVED_NAMES.has(name), name).toBeTrue();

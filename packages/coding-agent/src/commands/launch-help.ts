@@ -44,6 +44,10 @@ export const launchHelp = {
 		"plan-yolo-into": Flags.string({ description: 'Target model for plan-yolo execution (default the "smol" role)' }),
 		provider: Flags.string({ description: "Provider to use (legacy; prefer --model)" }),
 		"api-key": Flags.string({ description: "API key (defaults to env vars)" }),
+		"provider-session-id": Flags.string({
+			description: "Reuse a provider-side session ID for continuity and cache scoping",
+		}),
+		"prompt-cache-key": Flags.string({ description: "Override the provider prompt-cache key for this session" }),
 		"system-prompt": Flags.string({ description: "System prompt (default: coding assistant prompt)" }),
 		"system-prompt-template": Flags.string({
 			description: "System prompt template (mutually exclusive with --system-prompt)",
@@ -71,10 +75,12 @@ export const launchHelp = {
 		print: Flags.boolean({ char: "p", description: "Non-interactive mode: process prompt and exit" }),
 		continue: Flags.boolean({ char: "c", description: "Continue previous session" }),
 		resume: Flags.string({ char: "r", description: "Resume a session (by ID prefix, path, or picker if omitted)" }),
+		session: Flags.string({ description: "Resume a session (by ID prefix, path, or picker if omitted)" }),
 		restore: Flags.string({
 			description:
 				"Resume a session as --resume does, then go on with what its last process left unfinished (the interrupted turn and the subagents it was running)",
 		}),
+		fork: Flags.string({ description: "Fork a saved session (by ID prefix or path) into a new session" }),
 		"from-claude": Flags.boolean({ description: "Import a Claude Code session into OMP" }),
 		"from-codex": Flags.boolean({ description: "Import a Codex session into OMP" }),
 		"from-agy": Flags.boolean({ description: "Import an Antigravity CLI (agy) session into OMP" }),
@@ -129,6 +135,14 @@ export const launchHelp = {
 			description: "Load an extension file (can be used multiple times)",
 			multiple: true,
 		}),
+		"trusted-extension": Flags.string({
+			description: "Load an exact allowlisted extension module by absolute path (repeatable)",
+			multiple: true,
+		}),
+		"plugin-dir": Flags.string({
+			description: "Add a local plugin directory to discovery (repeatable)",
+			multiple: true,
+		}),
 		"no-extensions": Flags.boolean({
 			description: "Disable extension discovery (explicit -e paths still work)",
 		}),
@@ -145,6 +159,10 @@ export const launchHelp = {
 		"no-context-files": Flags.boolean({ description: "Disable context files (AGENTS.md, CLAUDE.md, ...)" }),
 		export: Flags.string({ description: "Export session file to HTML and exit" }),
 		"no-title": Flags.boolean({ description: "Disable title auto-generation" }),
+		clean: Flags.boolean({
+			description:
+				"Bare session: no context files, rules, skills, extensions, MCP, memory, LSP or titles. Tools: read, bash, edit, write, grep, glob, or exactly --tools. Pair with --model <id>:<effort>",
+		}),
 		"spinner-interval": Flags.string({
 			description:
 				"Milliseconds between spinner frames (default 80, terminal title 250; 0 = static). Overrides tui.spinnerInterval and PI_SPINNER_INTERVAL for this run",
