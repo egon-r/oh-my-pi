@@ -30,14 +30,15 @@ import {
 } from "../../overlays/panels/usage-dashboard-model";
 import { hangingWrap } from "../tools/frame";
 import { bindingGlyph, boxRows, keyGlyph, selectNavGlyphs, termOf } from "./common";
+import { weeklyTargetLines } from "./usage-targets";
 
 const CARD_MIN_WIDTH = 32;
 const CARD_GUTTER = 3;
 const CARD_MIN_BAR_WIDTH = 12;
 const CARD_MAX_LABEL_LINES = 2;
 const DAY_LABELS = ["M", "T", "W", "T", "F", "S", "S"];
-/** `NN%` right-aligned in five cells. */
-const PCT_WIDTH = 5;
+/** `NN% left` right-aligned in ten cells. */
+const PCT_WIDTH = 10;
 
 function statusColor(status: LimitStatus): string {
 	return status === "exhausted" ? "error" : status === "warning" ? "warning" : status === "ok" ? "success" : "dim";
@@ -116,7 +117,7 @@ function cardLines(
 			const bar = `${theme.fg(color, "█".repeat(filled))}${theme.fg("dim", "░".repeat(geometry.barWidth - filled))}`;
 			const pct = row.allowance
 				? ""
-				: theme.fg(color, `${Math.max(0, Math.round((1 - row.fraction) * 100))}%`.padStart(PCT_WIDTH));
+				: theme.fg(color, `${Math.max(0, Math.round((1 - row.fraction) * 100))}% left`.padStart(PCT_WIDTH));
 			const reset = row.resetMs === undefined ? "" : formatDuration(row.resetMs);
 			text = `${bar}${pct}${geometry.resetWidth > 0 ? ` ${theme.fg("dim", reset.padStart(geometry.resetWidth))}` : ""}`;
 		}
@@ -272,7 +273,12 @@ defineRolePainter("col", "omp.usage.dashboard", (node, cx): Block => {
 	const detail = model.view === "detail";
 	const body = detail
 		? model.detailLines(inner)
-		: [...cardsGrid(theme, model, inner), "", ...calendarLines(theme, model, inner)];
+		: [
+				...cardsGrid(theme, model, inner),
+				"",
+				...weeklyTargetLines(theme, model.paces, model.nowMs, inner),
+				...calendarLines(theme, model, inner),
+			];
 	const bodyRows = Math.max(5, height - 5);
 	model.viewportRows = bodyRows;
 	const maxScroll = Math.max(0, body.length - bodyRows);

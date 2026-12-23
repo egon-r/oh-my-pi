@@ -113,6 +113,7 @@ import { openPath } from "../../utils/open";
 import { setSessionTerminalTitle } from "../../utils/title-generator";
 import { createAgentsHubDeps } from "../agents-hub-deps";
 import { getEditorCommand, openInEditor } from "../../utils/external-editor";
+import { PACE_HISTORY_MS } from "../../session/quota-pace";
 import { collapseSharedUsageReports } from "../../session/usage-display";
 import { limitMatchesActiveAccount } from "../../slash-commands/helpers/active-oauth-account";
 import { createAgentHubRuntime } from "../agent-hub-runtime";
@@ -622,7 +623,8 @@ export class SelectorController {
 				provider: account.provider,
 				label: [accountIdentityLabel(account), usageAuthRejectedHint(account)].filter(Boolean).join(" — "),
 			}));
-			return { reports, unavailableAccounts };
+			const history = authStorage.usage.history({ sinceMs: Date.now() - PACE_HISTORY_MS });
+			return { reports, unavailableAccounts, history };
 		};
 		const data = dashboardData(reports);
 		if (reports.length === 0 && data.unavailableAccounts.length === 0 && sessionAiu === undefined) {

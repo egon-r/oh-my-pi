@@ -55,6 +55,7 @@ import {
 	shortDate,
 	type UsageDashboardModel,
 } from "./usage-dashboard-model";
+import { WeeklyTargets } from "./usage-targets";
 import { keyTitle } from "../../styles/panels/common";
 import { actionKeyId, cancelKbd } from "../../keys/hints";
 
@@ -622,6 +623,14 @@ function Overview(props: { readonly model: UsageDashboardModel }): JSXNode {
 			)}
 			{notes}
 		</col>,
+		model.paces.length > 0 && (
+			<col key="targets" role="omp.usage.targets" gap="md">
+				<SectionHead title="Weekly targets">
+					<text role="omp.usage.section.meta" spans={dim("The tick marks an even pace to 100%")} />
+				</SectionHead>
+				<WeeklyTargets paces={model.paces} nowMs={model.nowMs} />
+			</col>
+		),
 		<Activity model={model} calendar={calendar} figures={figures} />,
 	];
 }

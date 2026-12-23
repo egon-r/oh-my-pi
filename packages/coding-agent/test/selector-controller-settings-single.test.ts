@@ -45,7 +45,7 @@ function usageSession(
 		modelRegistry: {
 			authStorage: {
 				credentials: { snapshot: () => ({ credentials }) },
-				usage,
+				usage: { history: () => [], ...usage },
 				oauth: { identity: () => undefined },
 			},
 		},

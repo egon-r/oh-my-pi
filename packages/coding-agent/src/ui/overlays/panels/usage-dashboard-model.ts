@@ -6,7 +6,7 @@
  * both read {@link UsageDashboardModel}.
  */
 import * as os from "node:os";
-import { resolveUsedFraction, type UsageLimit, type UsageReport } from "@oh-my-pi/pi-ai";
+import { resolveUsedFraction, type UsageHistoryEntry, type UsageLimit, type UsageReport } from "@oh-my-pi/pi-ai";
 import { signal, untrack } from "@oh-my-pi/pi-tui";
 import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
 import { formatDuration, sanitizeText } from "@oh-my-pi/pi-utils";
@@ -21,6 +21,7 @@ import {
 	type UsageResetSummary,
 } from "../../../session/usage-display";
 import type { AiuTotals } from "../../../session/aiu-billing";
+import { type WeeklyPace, weeklyPaces } from "../../../session/quota-pace";
 import { listKeyId } from "../../../config/keybindings/matchers";
 
 export type { UnavailableUsageAccount };
@@ -456,6 +457,8 @@ export interface UsageDashboardData {
 	readonly reports: UsageReport[];
 	readonly sessionAiu?: AiuTotals;
 	readonly unavailableAccounts?: readonly UnavailableUsageAccount[];
+	/** Recorded limit snapshots, oldest first: what a 5h window costs in weekly quota. */
+	readonly history?: readonly UsageHistoryEntry[];
 }
 
 export interface UsageDashboardOptions extends UsageDashboardData {
@@ -481,6 +484,7 @@ export class UsageDashboardModel {
 	readonly rev = signal(0);
 	data: UsageDashboardData;
 	cards!: ProviderCard[];
+	paces!: WeeklyPace[];
 	nowMs!: number;
 	view: UsageView = "overview";
 	/** Terminal scroll of the body (clamped by the painter per width). */
@@ -504,6 +508,7 @@ export class UsageDashboardModel {
 		this.data = {
 			reports: options.reports,
 			unavailableAccounts: options.unavailableAccounts,
+			history: options.history,
 		};
 		this.#setData(this.data);
 		this.loaded = this.#load();
@@ -513,6 +518,7 @@ export class UsageDashboardModel {
 		this.data = data;
 		this.nowMs = this.now();
 		this.cards = buildProviderCards(data.reports, this.nowMs, data.unavailableAccounts);
+		this.paces = weeklyPaces(data.reports, data.history ?? [], this.nowMs);
 		this.#detail = null;
 	}
 
