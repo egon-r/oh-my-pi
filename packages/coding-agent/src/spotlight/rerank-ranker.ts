@@ -76,43 +76,18 @@ export class RerankRanker implements RankingClient {
 		const started = performance.now();
 		const deadline = AbortSignal.timeout(budget);
 		const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-		const batches = batchBounds(request.items);
-		const scores: Record<string, number[]> = {};
-		const jobs: { question: string; batch: number }[] = [];
-		for (const question of Object.keys(request.questions)) {
-			scores[question] = Array.from<number>({ length: request.items.length }).fill(0);
-			for (let batch = 0; batch < batches.length; batch++) jobs.push({ question, batch });
-		}
-		let inputTokens = 0;
+		let scores: Record<string, number[]>;
+		let inputTokens: number;
 		try {
-			// Deliberately outside `requestSignal`: a timed-out ranking must still leave the server warming for the next.
-			const handle = await this.#ensureServer();
-			requestSignal.throwIfAborted();
-			await runPool(jobs, CONCURRENCY, async ({ question, batch }) => {
-				requestSignal.throwIfAborted();
-				handle.noteUsage();
-				const [from, to] = batches[batch]!;
-				const documents = request.items.slice(from, to);
-				const reply = await rerank(handle, request.questions[question]!, documents, requestSignal);
-				for (const { index, relevance_score } of reply.results) {
-					if (!Number.isInteger(index) || index < 0 || index >= to - from || !Number.isFinite(relevance_score)) {
-						throw new SpotlightError(
-							`spotlight: rerank answer for item ${index} of ${question} is not a score`,
-							0,
-							"bad_reply",
-						);
-					}
-					scores[question]![from + index] = relevance_score;
-				}
-				if (reply.results.length !== to - from) {
-					throw new SpotlightError(
-						`spotlight: rerank left ${to - from - reply.results.length} items of ${question} unscored`,
-						0,
-						"bad_reply",
-					);
-				}
-				inputTokens += reply.tokens;
-			});
+			try {
+				({ scores, inputTokens } = await this.#rankPass(request, requestSignal));
+			} catch (error) {
+				// A transport failure is the server vanishing under the ranking (its owner exited, an idle timer
+				// fired) or losing a free-VRAM race at start: one re-ensure and a fresh pass keeps the ranking off
+				// the no-score fallback, and the 0.6 B model reloads in about a second.
+				if (requestSignal.aborted || !isTransportFailure(error)) throw error;
+				({ scores, inputTokens } = await this.#rankPass(request, requestSignal));
+			}
 		} catch (error) {
 			if (error instanceof SpotlightError) throw error;
 			const timedOut = deadline.aborted && !signal?.aborted;
@@ -130,6 +105,62 @@ export class RerankRanker implements RankingClient {
 			requestId: null,
 		};
 	}
+
+	/**
+	 * One pass over the request: ensure the server, then every batch of every question, into fresh scores. A pass
+	 * that fails midway is discarded whole; {@link RerankRanker.rank} decides whether another one runs.
+	 */
+	async #rankPass(
+		request: SpotlightRequest,
+		requestSignal: AbortSignal,
+	): Promise<Pick<SpotlightReply, "scores" | "inputTokens">> {
+		const batches = batchBounds(request.items);
+		const scores: Record<string, number[]> = {};
+		const jobs: { question: string; batch: number }[] = [];
+		for (const question of Object.keys(request.questions)) {
+			scores[question] = Array.from<number>({ length: request.items.length }).fill(0);
+			for (let batch = 0; batch < batches.length; batch++) jobs.push({ question, batch });
+		}
+		// Deliberately outside `requestSignal`: a timed-out ranking must still leave the server warming for the next.
+		const handle = await this.#ensureServer();
+		requestSignal.throwIfAborted();
+		let inputTokens = 0;
+		await runPool(jobs, CONCURRENCY, async ({ question, batch }) => {
+			requestSignal.throwIfAborted();
+			handle.noteUsage();
+			const [from, to] = batches[batch]!;
+			const documents = request.items.slice(from, to);
+			const reply = await rerank(handle, request.questions[question]!, documents, requestSignal);
+			for (const { index, relevance_score } of reply.results) {
+				if (!Number.isInteger(index) || index < 0 || index >= to - from || !Number.isFinite(relevance_score)) {
+					throw new SpotlightError(
+						`spotlight: rerank answer for item ${index} of ${question} is not a score`,
+						0,
+						"bad_reply",
+					);
+				}
+				scores[question]![from + index] = relevance_score;
+			}
+			if (reply.results.length !== to - from) {
+				throw new SpotlightError(
+					`spotlight: rerank left ${to - from - reply.results.length} items of ${question} unscored`,
+					0,
+					"bad_reply",
+				);
+			}
+			inputTokens += reply.tokens;
+		});
+		return { scores, inputTokens };
+	}
+}
+
+/**
+ * Whether a failed pass is worth a second: the server's own transport, in either shape it fails in (`rerank`'s
+ * `SpotlightError`, or the starter's raw error, which carries the same code). An install fault has no such code.
+ */
+function isTransportFailure(error: unknown): boolean {
+	if (error instanceof SpotlightError) return error.code === "transport";
+	return error instanceof Error && "code" in error && error.code === "transport";
 }
 
 /** One `/v1/rerank` call: `documents` scored against `query`, every item covered exactly once. */

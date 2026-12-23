@@ -228,7 +228,7 @@ describe("RerankRanker", () => {
 		expect((transport as SpotlightError).status).toBe(0);
 	});
 
-	test("a transport failure marks the handle dead; an aborted request does not", async () => {
+	test("a transport failure marks each failed pass's handle dead; an aborted request is not retried", async () => {
 		const markDeadCalls: number[] = [];
 		const ranker = new RerankRanker({ ensureServer: async () => stubHandle([], markDeadCalls) });
 
@@ -240,7 +240,8 @@ describe("RerankRanker", () => {
 		expect(transport).toBeInstanceOf(SpotlightError);
 		expect((transport as SpotlightError).code).toBe("transport");
 		expect((transport as SpotlightError).status).toBe(0);
-		expect(markDeadCalls).toHaveLength(1);
+		// Both passes fail the same way, so each marks its own handle dead.
+		expect(markDeadCalls).toHaveLength(2);
 
 		const controller = new AbortController();
 		stubFetch([], [], () => {
@@ -254,7 +255,8 @@ describe("RerankRanker", () => {
 		expect(aborted).toBeInstanceOf(SpotlightError);
 		expect((aborted as SpotlightError).code).toBe("transport");
 		expect((aborted as SpotlightError).status).toBe(0);
-		expect(markDeadCalls).toHaveLength(1);
+		// The aborted pass is not retried and never marked dead.
+		expect(markDeadCalls).toHaveLength(2);
 	});
 
 	test("a disabled policy gate refuses before any request", async () => {
@@ -271,11 +273,14 @@ describe("RerankRanker", () => {
 		expect(calls).toHaveLength(0);
 	});
 
-	test("a server that fails to start fails the ranking as transport", async () => {
+	test("a fault outside the server's transport fails the ranking as transport, without a retry", async () => {
 		stubFetch([]);
+		let ensures = 0;
 		const error = await new RerankRanker({
 			ensureServer: async () => {
-				throw new Error("llama-server exited with 1");
+				ensures++;
+				// An install fault (digest, extraction): nothing a second start would change.
+				throw new Error("spotlight: llama-server download digest does not match the pin");
 			},
 		})
 			.rank(makeRequest(["a"]))
@@ -285,5 +290,74 @@ describe("RerankRanker", () => {
 			);
 		expect(error).toBeInstanceOf(SpotlightError);
 		expect((error as SpotlightError).code).toBe("transport");
+		expect(ensures).toBe(1);
+	});
+
+	test("a start that loses the VRAM race once is retried and the ranking completes", async () => {
+		const calls: FetchCall[] = [];
+		stubFetch(wireReply([[[0, 1]]]), calls);
+		let ensures = 0;
+		const ranker = new RerankRanker({
+			ensureServer: async () => {
+				if (++ensures === 1) {
+					throw Object.assign(new Error("spotlight: llama-server exited with 1"), {
+						code: "transport",
+						status: 0,
+					});
+				}
+				return stubHandle();
+			},
+		});
+		const ranked = await ranker.rank(makeRequest(["a"]));
+		expect(ranked.scores.line).toEqual([1]);
+		expect(ensures).toBe(2);
+		expect(calls).toHaveLength(1);
+	});
+
+	test("a server that vanishes mid-ranking is re-ensured once and the ranking completes", async () => {
+		const calls: FetchCall[] = [];
+		const reply = wireReply([
+			[
+				[0, 0.9],
+				[1, 0.1],
+			],
+		])[0]!;
+		stubFetch([], calls, () =>
+			calls.length === 1
+				? Promise.reject(new TypeError("ECONNREFUSED: Unable to connect"))
+				: Promise.resolve(new Response(JSON.stringify(reply.body), { status: 200 })),
+		);
+		const firstDead: number[] = [];
+		const secondDead: number[] = [];
+		let ensures = 0;
+		const ranker = new RerankRanker({
+			ensureServer: async () => (++ensures === 1 ? stubHandle([], firstDead) : stubHandle([], secondDead)),
+		});
+		const ranked = await ranker.rank(makeRequest(["a", "b"]));
+		expect(ranked.scores.line).toEqual([0.9, 0.1]);
+		expect(ranked.inputTokens).toBe(500);
+		expect(ensures).toBe(2);
+		expect(firstDead).toHaveLength(1);
+		expect(secondDead).toHaveLength(0);
+	});
+
+	test("a second transport failure ends the ranking as transport, with no third pass", async () => {
+		const calls: FetchCall[] = [];
+		stubFetch([], calls, () => Promise.reject(new TypeError("ECONNREFUSED: Unable to connect")));
+		let ensures = 0;
+		const ranker = new RerankRanker({
+			ensureServer: async () => {
+				ensures++;
+				return stubHandle();
+			},
+		});
+		const error = await ranker.rank(makeRequest(["a"])).then(
+			() => null,
+			err => err,
+		);
+		expect(error).toBeInstanceOf(SpotlightError);
+		expect((error as SpotlightError).code).toBe("transport");
+		expect(ensures).toBe(2);
+		expect(calls).toHaveLength(2);
 	});
 });

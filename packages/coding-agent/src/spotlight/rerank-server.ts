@@ -134,8 +134,9 @@ async function startRerankServer(): Promise<RerankServerHandle> {
 			"512",
 			"-ub",
 			"512",
-			"-ngl",
-			"99",
+			// No `-ngl`: unset, llama.cpp fits the layers to the VRAM free at load and offloads the rest, where a
+			// pinned 99 aborts that fit ("n_gpu_layers already set by user") and dies on the KV-cache cudaMalloc
+			// whenever another model holds the card.
 			"--alias",
 			RERANKER_MODEL_NAME,
 		],
