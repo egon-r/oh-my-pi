@@ -36,6 +36,7 @@ import { formatModelSelectorValue } from "../../config/model-selector";
 import type { ModelSpeed } from "../../config/service-tier";
 import { configuredProviderIconValue, saveProviderIcon } from "../../config/provider-icons";
 import { settings } from "../../config/settings";
+import { anonymizeUsage, cfgUsageAnonymize } from "../../fork/usage-anonymity";
 import { createSettingsHost } from "../../config/settings-ui";
 import { createPluginSettingsHost } from "../../extensibility/plugins/settings-host";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
@@ -624,6 +625,7 @@ export class SelectorController {
 		const kind = "usage-dashboard";
 		if (this.#focusOpenMenu(kind)) return;
 		const authStorage = this.ctx.session.modelRegistry.authStorage;
+		const anonymous = cfgUsageAnonymize.get(this.ctx.session.settings);
 		const dashboardData = (reports: UsageReport[]) => {
 			const accounts = selectReportableAccounts(
 				collectStoredAccounts(authStorage),
@@ -634,7 +636,8 @@ export class SelectorController {
 				label: [accountIdentityLabel(account), usageAuthRejectedHint(account)].filter(Boolean).join(" — "),
 			}));
 			const history = authStorage.usage.history({ sinceMs: Date.now() - PACE_HISTORY_MS });
-			return { reports, unavailableAccounts, history };
+			const data = { reports, unavailableAccounts, history };
+			return anonymous ? anonymizeUsage(data) : data;
 		};
 		const data = dashboardData(reports);
 		if (reports.length === 0 && data.unavailableAccounts.length === 0 && sessionAiu === undefined) {

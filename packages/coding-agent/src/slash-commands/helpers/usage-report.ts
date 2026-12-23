@@ -18,6 +18,7 @@ import { formatCoarseDuration, renderAsciiBar } from "../../modes/view-model/chr
 import { oneLine } from "./reset-usage";
 import { formatRemainingOnlyTotal } from "./usage-amounts";
 import type { Settings } from "../../config/settings";
+import { anonymizeUsage, cfgUsageAnonymize } from "../../fork/usage-anonymity";
 import { usageRefreshIntervalMs } from "../../config/model-settings";
 import type { AuthStorage } from "../../session/auth-storage";
 
@@ -181,6 +182,10 @@ export async function buildUsageReportText(runtime: SlashCommandRuntime): Promis
 			modelRegistry: runtime.session.modelRegistry,
 			fetchUsageReports: provider.fetchUsageReports.bind(provider),
 		});
+		if (reports && reports.length > 0 && cfgUsageAnonymize.get(runtime.session.settings)) {
+			const report = renderUsageReports(anonymizeUsage({ reports }).reports, Date.now());
+			return sessionAiuLines.length > 0 ? `${report}\n\nSession spend\n${sessionAiuLines.join("\n")}` : report;
+		}
 		const currentProvider = runtime.session.model?.provider;
 		const unavailable =
 			currentProvider === "google-ai-ultra" && !reports?.some(report => report.provider === currentProvider)

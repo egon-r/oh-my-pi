@@ -36,6 +36,7 @@ import chalk from "@oh-my-pi/pi-utils/chalk";
 import { ModelRegistry } from "../config/model-registry";
 import { isManagedMCPOAuthCredentialId } from "../mcp/oauth-flow";
 import { Settings } from "../config/settings";
+import { anonymizeUsage, cfgUsageAnonymize } from "../fork/usage-anonymity";
 import { discoverAuthStorage, loadCliExtensionProviders } from "../sdk";
 import { resolveAuthBrokerConfig } from "../session/auth-broker-config";
 import { resetAccountLockKey } from "../session/codex-auto-reset";
@@ -1955,6 +1956,23 @@ export async function runUsageCommand(cmd: UsageCommandArgs): Promise<void> {
 			}
 			process.stderr.write(chalk.yellow(message));
 			process.exitCode = 1;
+			return;
+		}
+
+		if (cfgUsageAnonymize.get(settings)) {
+			const anonymous = anonymizeUsage({
+				reports: filteredReports,
+				unavailableAccounts: collectUnreportedAccounts(filteredReports, accounts).map(({ provider }) => ({
+					provider,
+					label: "",
+				})),
+			});
+			const unreported = anonymous.unavailableAccounts.map(({ provider, label }): UsageAccountIdentity => ({
+				provider,
+				type: "oauth",
+				email: label,
+			}));
+			process.stdout.write(`${formatUsageBreakdown(anonymous.reports, unreported, nowMs)}\n`);
 			return;
 		}
 
