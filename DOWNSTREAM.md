@@ -60,7 +60,7 @@ The formula installs the same `omp` executable, so it conflicts with the upstrea
 
 ## Build, check, and publish
 
-Bun 1.4.4 is required on every host; macOS release builds additionally need the command-line developer tools (`codesign`, `tar`):
+The Bun version in `.bun-version` (upstream's CI pin) is required on every host; macOS release builds additionally need the command-line developer tools (`codesign`, `tar`):
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts

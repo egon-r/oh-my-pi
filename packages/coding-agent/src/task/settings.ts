@@ -72,7 +72,7 @@ export const cfgIsolationBackend = register({
 			{
 				value: "block-clone",
 				label: "Block clone",
-				description: "Windows FSCTL_DUPLICATE_EXTENTS_TO_FILE (NTFS/ReFS)",
+				description: "Windows FSCTL_DUPLICATE_EXTENTS_TO_FILE (ReFS / Dev Drive)",
 			},
 			{
 				value: "rcopy",
@@ -722,6 +722,19 @@ export const cfgTaskMaxEffort = register({
 		description:
 			"Maximum reasoning effort allowed for the task tool's per-spawn effort hint or a per-call model. An explicit `:level` is clamped to the highest supported effort at or below this ceiling, and an omitted `:level` inherits the agent's thinking level capped at this value; cold revival re-applies the cap. Unset, `:inherit` and `:off` keep their existing meaning. A per-call model must support an effort at or below this ceiling; even `max` excludes persistent mode.",
 		options: STANDARD_EFFORTS.map(getThinkingLevelMetadata),
+	},
+});
+
+export const cfgTaskCapEffortAtParent = register({
+	id: "task.capEffortAtParent",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "tasks",
+		group: "Subagents",
+		label: "Cap Subagent Effort at Parent",
+		description:
+			"Keep subagents from thinking harder than the session that spawned them: the parent's thinking level caps the child's own level, `effort` hints and later effort changes, also after a revive, and a parent thinking `off` spawns its subagents with thinking off. Disable to let each subagent think at its own configured level. A user's `^model:level` tag is never capped.",
 	},
 });
 
