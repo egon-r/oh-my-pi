@@ -12,9 +12,8 @@ export const cfgUsageAnonymize = register({
 	type: "boolean",
 	default: false,
 	ui: {
-		tab: "providers",
-		// A group the fork hides from the panel until one of its settings is configured.
-		group: "Privacy",
+		tab: "appearance",
+		group: "Display",
 		label: "Anonymize Usage",
 		description:
 			"Show Provider A, B, … in /usage and the omp usage report instead of provider, account, plan, limit and model names. --json, --history, clients and accounts keep the real names",
