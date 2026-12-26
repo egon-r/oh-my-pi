@@ -2,7 +2,9 @@
  * Ask Tool - the model asks the user to fill in one HTML `<form>`.
  *
  * Hosts with a form surface (`ui.formDialog`: the interactive TUI, ACP, RPC)
- * render the form whole; every other host walks its named fields one prompt
+ * render the form whole — the interactive TUI also hands it to eride when omp
+ * runs there, answered wherever the user is (`ExtensionUIController.#formDialog`);
+ * every other host walks its named fields one prompt
  * at a time through `select`/`input`/`editor`, each prompt
  * titled with the form text around its field and then its question. The model
  * receives the submitted form data as JSON. Outside plan mode a configurable
@@ -50,7 +52,6 @@ import type {
 	ExtensionUISelectItem,
 } from "../extensibility/extensions";
 import { sessionLocalProtocolOptions } from "../internal-urls/context";
-import { raceWithEride, type ErideRaceOptions } from "../eride-ask";
 import { askTimeoutMs, cfgAskNotify } from "../modes/settings";
 import askDescription from "../prompts/tools/ask.md" with { type: "text" };
 import askHeadlessForkMessage from "../prompts/tools/ask-headless-fork.md" with { type: "text" };
@@ -297,28 +298,14 @@ async function askChoice(
 			options.findIndex(option => preselected.has(option.index)),
 		);
 		while (true) {
-			// In an unfocused eride pane the option labels are popup buttons there (the Other row stays
-			// reachable in the pane; too many or too long for buttons: a popup that only takes the user to
-			// the pane). The pick indexes the buttons raceWithEride fitted, so clipped labels still map.
 			const outcome = await promptWithTimeout(ui, timeout, signal, dialogOptions =>
-				raceWithEride<string | undefined>(
-					{
-						title: question,
-						message: text.context,
-						options: labels,
-						pick: (_label, button) => labels[button],
-					},
-					dialogOptions.signal,
-					dialogSignal =>
-						ui.select(promptTitle(text, question), choiceRows, {
-							...dialogOptions,
-							signal: dialogSignal,
-							initialIndex,
-							outline: true,
-							helpText,
-							selectionMarker: "radio",
-						}),
-				),
+				ui.select(promptTitle(text, question), choiceRows, {
+					...dialogOptions,
+					initialIndex,
+					outline: true,
+					helpText,
+					selectionMarker: "radio",
+				}),
 			);
 			if (otherRow !== undefined && outcome.value === otherRow) {
 				const typed = await promptWithTimeout(ui, timeout, signal, dialogOptions =>
@@ -466,15 +453,8 @@ async function askFieldByField(
 	for (const field of form.fields) {
 		if (!field.name) continue;
 		const text = { question: questions.get(field) ?? field.name, context: contexts.get(field) ?? "" };
-		// Only a single-pick choice has popup buttons (in askChoice); everything else just gets a popup that
-		// takes the user to the pane when it is an unfocused eride pane.
-		const needsPane = field.kind !== "choice" || field.multi;
-		const toPane = <T>(show: (dialogSignal: AbortSignal) => Promise<T>): Promise<T> =>
-			needsPane
-				? raceWithEride<T>({ title: text.question, message: text.context }, signal, s => show(s ?? signal))
-				: show(signal);
 		if (field.kind === "choice") {
-			const outcome = await toPane(s => askChoice(ui, field, text, timeout, s));
+			const outcome = await askChoice(ui, field, text, timeout, signal);
 			if (outcome.value !== undefined) {
 				const value = choiceValue(field, outcome.value.checked, outcome.value.other);
 				if (value === undefined) delete data[field.name];
@@ -484,7 +464,7 @@ async function askFieldByField(
 			if (outcome.value === undefined) return undefined;
 			continue;
 		}
-		const outcome = await toPane(s => askText(ui, field, text, timeout, s));
+		const outcome = await askText(ui, field, text, timeout, signal);
 		if (outcome.timedOut) return { data, timedOut: true };
 		if (outcome.value === undefined) return undefined;
 		data[field.name] = textValue(field, outcome.value);
@@ -494,76 +474,12 @@ async function askFieldByField(
 		if (!card.name) continue;
 		const context = [intro, cardContext(card)].filter(Boolean).join("\n\n");
 		intro = "";
-		// A card's verdict is no short choice: its eride popup only takes the user to the pane.
-		const outcome = await raceWithEride({ title: cardQuestion(card), message: context || undefined }, signal, s =>
-			askCard(ui, card, { question: cardQuestion(card), context }, timeout, s ?? signal),
-		);
+		const outcome = await askCard(ui, card, { question: cardQuestion(card), context }, timeout, signal);
 		if (typeof outcome.value === "boolean") data[card.name] = outcome.value;
 		if (outcome.timedOut) return { data, timedOut: true };
 		if (outcome.value === undefined) return undefined;
 	}
 	return { data, timedOut: false };
-}
-
-/**
- * What eride shows while a form dialog is open: the choice's option labels as popup buttons when the form
- * is exactly one single-pick choice — a popup pick submits that option like the TUI would. Every other
- * form gets a bare request (eride only offers "Go to window") titled with the first question; raceWithEride
- * fits the labels to the wire.
- */
-function erideFormAsk(form: HtmlForm): ErideRaceOptions<ExtensionFormDialogResult> {
-	const questions = fieldQuestions(form);
-	const contexts = fieldContexts(form);
-	const named = form.fields.filter(field => field.name);
-	const namedCards = form.cards.filter(card => card.name);
-	const texts = [
-		...named.map(field => ({
-			question: questions.get(field) ?? field.name!,
-			context: contexts.get(field) ?? "",
-		})),
-		...namedCards.map(card => ({ question: cardQuestion(card), context: cardContext(card) })),
-	];
-	const first = texts[0]!; // execute() only calls this once the form has a named control.
-	if (named.length === 1 && namedCards.length === 0) {
-		const field = named[0]!;
-		if (field.kind === "choice" && !field.multi) {
-			// The labels the field-by-field fallback shows for this field, minus its Other row: buttons pick
-			// the option itself; Other stays reachable in the window.
-			const options = field.options.flatMap((option, index) =>
-				option.disabled
-					? []
-					: [{ index, label: spansText(option.label).replace(/\s+/g, " ").trim() || option.value }],
-			);
-			if (options.length > 0) {
-				const labels = disambiguateDisplayLabels(
-					options.map(option => option.label),
-					[],
-				);
-				return {
-					title: first.question,
-					message: first.context || undefined,
-					options: labels,
-					pick: (_label, button) => {
-						const option = options[button];
-						if (!option) return undefined;
-						const value = choiceValue(field, new Set([option.index]));
-						if (value === undefined) return undefined;
-						return { data: { [field.name!]: value } };
-					},
-				};
-			}
-		}
-	}
-	return {
-		title: first.question,
-		message:
-			texts
-				.slice(1)
-				.map(({ question }) => question)
-				.join("\n") ||
-			first.context ||
-			undefined,
-	};
 }
 
 // =============================================================================
@@ -758,20 +674,15 @@ export class AskTool implements AgentTool<typeof askSchema, AskToolDetails>, Fil
 		try {
 			if (extensionUi.formDialog) {
 				const formDialog = extensionUi.formDialog.bind(extensionUi);
-				// An eride popup races the form (erideFormAsk); a pick aborts and closes the dialog. Outside
-				// eride this is just the dialog. An answer here, an abort or the timeout all hang up the
-				// request, withdrawing the popup.
 				answered = await untilAborted(dialogSignal, () =>
-					raceWithEride(erideFormAsk(form), dialogSignal, dialogSignal2 =>
-						formDialog(html, {
-							timeout,
-							signal: dialogSignal2 ?? dialogSignal,
-							acceptImages: true,
-							onAbandon: partial => {
-								given = partial;
-							},
-						}),
-					),
+					formDialog(html, {
+						timeout,
+						signal: dialogSignal,
+						acceptImages: true,
+						onAbandon: partial => {
+							given = partial;
+						},
+					}),
 				);
 			} else {
 				answered = await askFieldByField(extensionUi, form, timeout, dialogSignal);

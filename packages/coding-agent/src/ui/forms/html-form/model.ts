@@ -202,6 +202,12 @@ export class HtmlFormModel {
 	readonly dropdown = signal<number | undefined>(undefined);
 	readonly note = signal<NoteDraft | undefined>(undefined);
 	readonly hidden = signal(false);
+	/** Bumped by `restart` while the user is busy with this form elsewhere. */
+	readonly activity = signal(0);
+	/** The user is at work on this form elsewhere (eride reports it): start the idle countdown over. */
+	readonly restart = (): void => {
+		this.activity.set(untrack(this.activity) + 1);
+	};
 	/** Rows the card is scrolled past where the highlight anchors it: positive up, negative down. */
 	readonly scroll = signal(0);
 	/**

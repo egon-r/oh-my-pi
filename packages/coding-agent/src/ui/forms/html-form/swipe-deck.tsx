@@ -332,7 +332,12 @@ function Actions(props: { readonly model: SwipeDeckModel; readonly remaining?: n
 /** The deck dialog; see the module docs. */
 export function SwipeDeckDialog(props: SwipeDeckProps): JSXNode {
 	const model = props.model;
-	const { remaining, restart } = idleCountdown(props.timeout, props.now ?? Date.now, () => model.timeout());
+	const { remaining, restart } = idleCountdown(
+		props.timeout,
+		props.now ?? Date.now,
+		() => model.timeout(),
+		model.activity,
+	);
 	const pictureRows = (): number => pictureRowLimit(props.terminalRows?.() ?? 40);
 	const look = (): SwipeDeckLook => ({
 		look: "omp.swipe-deck",

@@ -4,6 +4,7 @@
 
 ### Changed
 
+- In an eride window, questions and approvals are real dialogs there: `ask` forms, card decks and MCP elicitations (with Decline) go to eride as one `request` on its control socket — the whole form, its text and fields in document order, not popup buttons — and an answer there closes omp's dialog and submits the same data the TUI would; the first answer on either side wins. Tool approvals offer every answer the prompt has (this call, the session, each remembered grant; only the ones remembered across sessions ask to be held), and feedback written with an answer reaches the model as a steering message after the tool result. While the user fills a form in eride, omp's ask countdown waits. The old `ask` popup line is gone; an eride that cannot answer leaves omp's own prompt as the only way to answer. See eride's docs/acp.md.
 - Fork default-off surfaces: 46 builtin slash commands (collab/sharing, voice and recording, experimental modes like `ratchet`/`tan`/`omfg`, workspace dirs, plugin and skill management, `git`/`commit`/`perf`, and the `clear`/`fresh`/`handoff`/`modelpreset` overlaps) are disabled on the TUI and ACP user surface — typing one shows `/<name> is disabled. Set OMP_ENABLE_SLASH=<name> to enable it.` and `OMP_ENABLE_SLASH=<name[,name…]|all>` re-enables at startup; disabled names stay reserved, and the settings panel plus `omp config list` hide the Collab, Speech, Mnemopi, Sharpshooter, Fireworks, Tiny Model and Privacy groups (anything those layers or an env var configure stays visible)
 
 ### Added
@@ -20,7 +21,6 @@
 ### Fixed
 
 - Local Spotlight ranking (`modelRoles.spotlight: rerank:…`) now starts when another model already fills most of the GPU, and a ranking is retried once when its server stops midway.
-- `ask` now raises an eride popup in the interactive TUI instead of only in field-by-field prompts: a form that is exactly one single-pick choice shows its options as popup buttons (the Other row no longer suppresses them) and a button pick answers the form like the TUI pick; every other form gets a "Go to window" popup, as do choices with too many or over-long option labels (previously nothing was shown at all). The popup is withdrawn when the dialog is answered, the ask is aborted or its timeout submits. Non-eride behavior is unchanged.
 ## [19.8.12] - 2026-12-23
 
 ### Breaking Changes

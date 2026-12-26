@@ -44,6 +44,7 @@ import type {
 	TerminalInputHandler,
 } from "../../extensibility/extensions";
 import { getSessionSlashCommands } from "../../extensibility/extensions/get-commands-handler";
+import { formRequest, formResult, isInEride, requestEride } from "../../eride-ask";
 import { extensionLinkClicksAvailable } from "../../extensibility/extensions/link-clicks";
 import type { ExtensionHostUIContext } from "../../extensibility/extensions/runner";
 import type { ExtensionUiHost } from "../../extensibility/extensions/render-types";
@@ -779,20 +780,79 @@ export class ExtensionUiController {
 		return (await this.#formDialog(html, dialogOptions, true)) ?? "cancel";
 	}
 
-	#formDialog(
+	async #formDialog(
 		html: string,
 		dialogOptions: ExtensionUIDialogOptions | undefined,
 		declinable: boolean,
 	): Promise<ExtensionFormDialogResult | ExtensionFormDismissal | undefined> {
 		const form = parseHtmlForm(html);
-		return this.#raceGuest<ExtensionFormDialogResult | ExtensionFormDismissal>(
+		if (!isInEride()) {
+			return this.#raceGuest(
+				dialogOptions?.signal,
+				signal => this.#showForm(form, signal, dialogOptions, declinable),
+				(host, signal) => this.#runGuestForm(host, form, signal),
+			);
+		}
+		// In an eride window the same form goes to eride: the first answer wins there or here (the TUI,
+		// a collab guest). An eride answer closes the local dialog without reporting it abandoned; anything
+		// else from eride (withdrawn, an error) leaves the local form the only way to answer.
+		const hangUp = new AbortController();
+		const localAbort = new AbortController();
+		let erideWon = false;
+		let touch: (() => void) | undefined;
+		const session = this.ctx.sessionManager.getSessionName()?.trim();
+		const fromEride = requestEride({
+			request: formRequest(form, {
+				who: session ? `omp · ${session}` : "omp",
+				decline: declinable,
+				timeout_ms: dialogOptions?.timeout,
+			}),
+			signal: linkedSignal(dialogOptions?.signal, hangUp),
+			onActive: () => touch?.(),
+		}).then(reply => formResult(form, reply));
+		const options: ExtensionUIDialogOptions = {
+			...dialogOptions,
+			onAbandon: given => {
+				if (!erideWon) dialogOptions?.onAbandon?.(given);
+			},
+		};
+		const show = (
+			signal: AbortSignal | undefined,
+		): Promise<ExtensionFormDialogResult | ExtensionFormDismissal | undefined> => {
+			const linked = signal ? AbortSignal.any([signal, localAbort.signal]) : localAbort.signal;
+			return this.#showForm(form, linked, options, declinable, restart => void (touch = restart));
+		};
+		const local = this.#raceGuest<ExtensionFormDialogResult | ExtensionFormDismissal>(
 			dialogOptions?.signal,
-			signal =>
-				form.cards.length > 0
-					? this.#showLocalSwipeDeck(form, signal, dialogOptions)
-					: this.#showLocalFormDialog(form, signal, dialogOptions, declinable),
+			show,
 			(host, signal) => this.#runGuestForm(host, form, signal),
 		);
+		try {
+			const first = await Promise.race([
+				local.then(value => ({ eride: false, value })),
+				fromEride.then(value => ({ eride: true, value })),
+			]);
+			if (!first.eride) return first.value;
+			if (first.value === undefined) return await local;
+			erideWon = true;
+			localAbort.abort();
+			return first.value;
+		} finally {
+			hangUp.abort();
+		}
+	}
+
+	/** The form in the composer's place: a deck of cards, else the whole form. */
+	#showForm(
+		form: HtmlForm,
+		signal: AbortSignal | undefined,
+		dialogOptions: ExtensionUIDialogOptions | undefined,
+		declinable: boolean,
+		onModel?: (restart: () => void) => void,
+	): Promise<ExtensionFormDialogResult | ExtensionFormDismissal | undefined> {
+		return form.cards.length > 0
+			? this.#showLocalSwipeDeck(form, signal, dialogOptions, onModel)
+			: this.#showLocalFormDialog(form, signal, dialogOptions, declinable, onModel);
 	}
 
 	/**
@@ -964,6 +1024,7 @@ export class ExtensionUiController {
 		signal: AbortSignal | undefined,
 		dialogOptions: ExtensionUIDialogOptions = {},
 		declinable: boolean,
+		onModel?: (restart: () => void) => void,
 	): Promise<ExtensionFormDialogResult | ExtensionFormDismissal | undefined> {
 		const first = form.fields.find(field => field.name);
 		const prompt = {
@@ -999,6 +1060,7 @@ export class ExtensionUiController {
 					actions: declinable ? DECLINE_ACTIONS : undefined,
 				},
 			);
+			onModel?.(model.restart);
 			const media = formMedia(form, this.ctx.sessionManager.getCwd());
 			const timeout = dialogOptions.timeout;
 			const unmount = this.#mountAsk(
@@ -1056,6 +1118,7 @@ export class ExtensionUiController {
 		form: HtmlForm,
 		signal: AbortSignal | undefined,
 		dialogOptions: ExtensionUIDialogOptions = {},
+		onModel?: (restart: () => void) => void,
 	): Promise<ExtensionFormDialogResult | undefined> {
 		const prompt = {
 			kind: "question",
@@ -1076,6 +1139,7 @@ export class ExtensionUiController {
 				},
 				{ focused: false, native: () => this.ctx.shell.native() },
 			);
+			onModel?.(model.restart);
 			const media = formMedia(form, this.ctx.sessionManager.getCwd());
 			const timeout = dialogOptions.timeout;
 			const unmount = this.#mountAsk(

@@ -23,7 +23,7 @@ import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 const restoreTheme = currentTheme();
 afterAll(() => setCurrentTheme(restoreTheme));
 
-// The ask dialog races an eride popup in eride-hosted shells, so tests here must never reach a real
+// The ask dialog is also sent to eride in eride-hosted shells, so tests here must never reach a real
 // eride socket; tests that need one start their own fake and set the variables themselves.
 const savedErideEnv: [string, string | undefined][] = [];
 beforeEach(() => {

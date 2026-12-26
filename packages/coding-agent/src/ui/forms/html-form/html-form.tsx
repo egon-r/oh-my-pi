@@ -533,7 +533,12 @@ export function HtmlFormDialog(props: HtmlFormProps): JSXNode {
 		reveal.set(untrack(reveal) + 1);
 	});
 	// The countdown restarts on every key; when it runs out the draft is sent as it is.
-	const { remaining, restart } = idleCountdown(props.timeout, props.now ?? Date.now, () => model.timeout());
+	const { remaining, restart } = idleCountdown(
+		props.timeout,
+		props.now ?? Date.now,
+		() => model.timeout(),
+		model.activity,
+	);
 	const look = (): HtmlFormLook => ({
 		look: "omp.html-form",
 		model,

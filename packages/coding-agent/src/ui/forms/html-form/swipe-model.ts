@@ -87,6 +87,11 @@ export class SwipeDeckModel {
 	/** The note being written on the top card; undefined while none is open. */
 	readonly note = signal<LineState | undefined>(undefined);
 	readonly hidden = signal(false);
+	/** The user is at work on this deck elsewhere (eride reports it): start the idle countdown over. */
+	readonly activity = signal(0);
+	readonly restart = (): void => {
+		this.activity.set(untrack(this.activity) + 1);
+	};
 	readonly focused: Signal<boolean>;
 	/** Whether Tern draws the deck: it sits in the transcript there, hiding nothing, so it never hides. */
 	readonly #native: () => boolean;

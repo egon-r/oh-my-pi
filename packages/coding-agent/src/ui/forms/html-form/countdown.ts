@@ -2,7 +2,7 @@
  * The idle countdown of an ask dialog (the HTML form, the swipe deck): any key or pointer action restarts it,
  * and when it runs out the dialog sends what it holds.
  */
-import { effect, signal, untrack } from "@oh-my-pi/pi-tui";
+import { effect, type Signal, signal, untrack } from "@oh-my-pi/pi-tui";
 
 /** A running {@link idleCountdown}. */
 export interface IdleCountdown {
@@ -14,9 +14,15 @@ export interface IdleCountdown {
 
 /**
  * Count `timeout` ms down on the clock `now`; `expire` runs once when it reaches zero. Without a timeout it
- * never runs out. Call inside a reactive owner: the expiry watch lives as long as it.
+ * never runs out. Call inside a reactive owner: the expiry watch lives as long as it. Each change of
+ * `activity` (the user is elsewhere: eride reports them editing the same form) restarts it too.
  */
-export function idleCountdown(timeout: number | undefined, now: () => number, expire: () => void): IdleCountdown {
+export function idleCountdown(
+	timeout: number | undefined,
+	now: () => number,
+	expire: () => void,
+	activity?: Signal<unknown>,
+): IdleCountdown {
 	const deadline = signal(timeout === undefined ? undefined : untrack(now) + timeout);
 	const expired = signal(false);
 	const remaining = (): number | undefined => {
@@ -31,10 +37,9 @@ export function idleCountdown(timeout: number | undefined, now: () => number, ex
 				expire();
 			});
 	});
-	return {
-		remaining,
-		restart: () => {
-			if (timeout !== undefined && !untrack(expired)) deadline.set(untrack(now) + timeout);
-		},
+	const restart = (): void => {
+		if (timeout !== undefined && !untrack(expired)) deadline.set(untrack(now) + timeout);
 	};
+	if (activity) effect(() => void (activity(), restart()));
+	return { remaining, restart };
 }
