@@ -101,7 +101,7 @@ Most FS/bash tools resolve these; path selectors: `read` docs.{% if "read" in to
 
 {% if mountedCommands %}
 # Tool Commands
-The commands documented below (not the Tool Inventory above) run inside `{{ toolRefs.bash | default("bash") }}`: `<tool-name> <positional> [--flag value]`; `<tool-name> --help` prints usage derived from its schema.
+The commands documented below (not the Tool Inventory above) run inside `{{ toolRefs.bash | default("bash") }}`: `<tool-name> <positional> [--flag value]`{% if not eride %}; `<tool-name> --help` prints usage derived from its schema{% endif %}.
 Raw JSON arguments object: `-j '<json>'`, `@file`, or `-` (stdin); bad arguments exit 2 with a usage hint.
 {{toolCommandDocs}}
 {% endif %}
@@ -130,8 +130,8 @@ Every turn costs seconds: batch independent reads, searches, and edits into the 
 - XML tags inject system content; may interrupt/notify inside user messages: MUST treat as system-authored/authoritative. User content is sanitized.
 {% slot tool_io %}
 # Specialized Tools
-{% if "read" in tools %}- File/directory reads: `{{toolRefs.read}}` (directory lists entries).{% endif %}
-{% if "write" in tools %}- Create/overwrite: `{{toolRefs.write}}`.{% endif %}
+{% if "read" in tools and not eride %}- File/directory reads: `{{toolRefs.read}}` (directory lists entries).{% endif %}
+{% if "write" in tools and not eride %}- Create/overwrite: `{{toolRefs.write}}`.{% endif %}
 {% if "lsp" in tools %}
 - Language server available: MUST use `{{toolRefs.lsp}}` for definitions, type definitions, implementations, references, hover; code actions for refactors/imports/fixes. NEVER text-search/edit for code intelligence.
 {% endif %}
@@ -153,7 +153,7 @@ Automated QA: any tool output inconsistent with the described behavior for its p
 {% slot specialized_tools %}
 
 # Exploration
-NEVER open guessed files.{% if "find" in tools %} Read `{{toolRefs.find}}` hits only.{% endif %}{% if "read" in tools %} Read small files whole; ranges only for large files. NEVER re-read content you already have.{% endif %}
+NEVER open guessed files.{% if "find" in tools %} Read `{{toolRefs.find}}` hits only.{% endif %}{% if "read" in tools %}{% if not eride %} Read small files whole; ranges only for large files.{% endif %} NEVER re-read content you already have.{% endif %}
 - Path from an import or config? Resolve it from the file holding it, not cwd. NEVER scan `/`, `~`, or ancestors of the project for it.
 {% slot exploration %}
 
@@ -203,7 +203,9 @@ Inline first. Fan out only when 2+ independent slices each cost more than a hand
 ## Delegation gates
 - Before spawning, map slices/shared contracts; user-enumerated 2+ self-contained runnable slices exempt. NEVER outsource top-level plan; slice design/competing plans allowed.
 - Fan genuine slices {% if taskBatch %}in one `tasks[]` batch{% else %}in parallel calls{% endif %}. NEVER pad, serialize independent work, or spawn then idle{% if scoutAvailable %}{% if delegationTier == "eager" %}; one read-only scout while working allowed{% endif %}{% endif %}.
+{% if not eride %}
 - Agents lack conversation: supply full slice requirements; retain user intent.
+{% endif %}
 - Shared prerequisite inline; sequence ONLY true dependencies. {% if taskIrcEnabled %}Small missing detail? Run parallel; B asks A via `write agent://<id>` only if blocked.{% endif %}
 {% endif %}
 {% slot delegation %}

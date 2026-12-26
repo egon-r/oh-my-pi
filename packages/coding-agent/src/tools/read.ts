@@ -30,6 +30,8 @@ import { peekFile } from "@oh-my-pi/pi-utils/peek-file";
 import { cfgDisasmBackend, databaseOwner, isExecutableFile } from "../disasm";
 import { normalizeToLF } from "../edit/normalize";
 import { isRemoteTextWritable, writeRemoteMirror } from "../edit/remote-mirror";
+import { isInEride } from "../eride-ask";
+import { fullUrlLines } from "../fork/eride-prompt";
 import { writeResourceBackingFile } from "../internal-urls/filesystem-resource";
 import { getEditStore, recordFullySeenRows } from "../edit/store";
 import {
@@ -1646,12 +1648,12 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 	 * `help://read/urls`: internal-URL grammar the system prompt's one-line entries leave out.
 	 */
 	docTopics(): Record<string, string> {
+		const router = InternalUrlRouter.instance();
 		return {
 			sources: prompt.render(readSourcesDoc, {
 				BINARY_VIEWS: cfgDisasmBackend.get(this.session.settings) !== undefined,
 			}),
-			urls: InternalUrlRouter.instance()
-				.reference()
+			urls: [...(isInEride() ? fullUrlLines(router) : []), ...router.reference()]
 				.map(line => `- ${line}`)
 				.join("\n"),
 		};

@@ -31,6 +31,7 @@ import { expandAtImports } from "./discovery/at-imports";
 import type { EvalPreludeDefinition } from "./eval/preludes";
 import { renderSkillDescriptions } from "./extensibility/skill-descriptions";
 import { isSkillListed, loadSkills, type Skill } from "./extensibility/skills";
+import { compactUrlLines } from "./fork/eride-prompt";
 import { InternalUrlRouter } from "./internal-urls/router";
 import type { SchemeHost } from "./internal-urls/types";
 import activeRepoContextTemplate from "./prompts/system/active-repo-context.md" with { type: "text" };
@@ -633,6 +634,8 @@ export interface BuildSystemPromptOptions {
 	autoGraph?: boolean;
 	/** Whether the reader's UI draws `:::` directive blocks (callouts, folds, tabs, columns), so the prompt offers them. Default: false */
 	renderBlocks?: boolean;
+	/** Whether omp runs in an eride window: shorter internal URL entries, no rules the tool descriptions repeat. Default: false */
+	eride?: boolean;
 	/** Whether the TUI lifts an opening emoji into a reaction badge on the user's message. Default: false */
 	reactions?: boolean;
 	/** Pre-resolved nested active repo context. Undefined resolves from cwd. */
@@ -779,6 +782,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		renderEmbeds = false,
 		autoGraph = false,
 		renderBlocks = false,
+		eride = false,
 		reactions = false,
 		mountedCommands = [],
 		toolCommandDocs = "",
@@ -1091,6 +1095,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		agentMessaging,
 		mcpUriAccess,
 	};
+	const internalUrls = InternalUrlRouter.instance().describe(schemeHost);
 	const filteredSkills = renderSkillDescriptions(
 		hasSkillReader ? skills.filter(skill => isSkillListed(skill, hiddenSkills)) : [],
 	);
@@ -1147,7 +1152,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		agentsMdSearch: { files: agentsMdFiles },
 		workspaceTree,
 		hasSkillUriAccess,
-		internalUrls: InternalUrlRouter.instance().describe(schemeHost),
+		internalUrls: eride ? compactUrlLines(internalUrls, schemeHost) : internalUrls,
 		internalUrlReference: InternalUrlRouter.instance().reference(),
 		skills: filteredSkills,
 		rules: rules ?? [],
@@ -1177,6 +1182,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		renderEmbeds,
 		autoGraph,
 		renderBlocks,
+		eride,
 		reactions,
 		mountedCommands,
 		hasDynamicToolCommands: mountedCommands.some(mounted => mounted.dynamic === true),

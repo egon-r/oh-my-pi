@@ -187,6 +187,8 @@ import {
 } from "./extensibility/skills";
 import { type FileSlashCommand, loadSlashCommands as loadSlashCommandsInternal } from "./extensibility/slash-commands";
 import type { HindsightSessionStateApi } from "./hindsight/state";
+import { isInEride } from "./eride-ask";
+import { isErideTool, renderErideGuide } from "./fork/eride-prompt";
 import { LocalProtocolHandler, type LocalProtocolOptions } from "./internal-urls";
 import { onJudgeRejection } from "./judgment";
 import { holdSharedLsp } from "./lsp/client";
@@ -5084,11 +5086,17 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					.filter(mapping => toolCommandPromptDocs?.catalog.has(mapping.name))
 					.map(mapping => mapping.name),
 			);
-			if (projection.mappings.length > 0 || projection.hasOmittedMappings) {
+			// In eride the main agent gets a guide to its windows instead of their route lines.
+			const erideGuide = isInEride() && agentKind === "main" ? renderErideGuide(projection.mappings) : undefined;
+			if (erideGuide) appendParts.push(erideGuide);
+			const listedRoutes = erideGuide
+				? projection.mappings.filter(mapping => !isErideTool(mapping))
+				: projection.mappings;
+			if (listedRoutes.length > 0 || projection.hasOmittedMappings) {
 				appendParts.push(
 					prompt
 						.render(mcpToolCommandGuidanceTemplate, {
-							tools: projection.mappings.map(mapping => ({
+							tools: listedRoutes.map(mapping => ({
 								mcpToolName: mapping.label,
 								path: mapping.path,
 								summary: toolCommandPromptDocs?.catalog.get(mapping.name),
@@ -5236,6 +5244,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				renderEmbeds: tuiTranscript && cfgTuiRenderEmbeds.get(settings),
 				autoGraph: tuiTranscript && cfgTuiAutoGraph.get(settings) !== "off",
 				renderBlocks: tuiTranscript,
+				eride: isInEride(),
 				reactions: agentKind === "main" && options.hasUI === true && cfgTuiReactions.get(settings),
 				activeRepoContext,
 			});
