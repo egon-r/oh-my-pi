@@ -35,7 +35,7 @@ import { widthEpoch } from "../../text/width";
 import type { FramePlan, HistoryBatch } from "../contract";
 import { dropCutImages, RESERVED_ROW } from "../images/anchor";
 import { kittyReferences } from "../images/kitty";
-import { alternatePlacement, rasterDamage } from "../images/viewport";
+import { alternatePlacement, overwrittenPlacements, rasterDamage } from "../images/viewport";
 import type { ScreenSwitch } from "../io";
 import {
 	ALT_ENTER,
@@ -921,6 +921,7 @@ export class FrameWriter {
 		const pen = shift
 			? this.#shifted(stream, past.length, viewport.length, streamWidths)
 			: this.#rewritten(stream, streamWidths, streamOsc66);
+		if (previousGraphics) body += overwrittenPlacements(this.#shown, stream);
 		body += pen.out;
 		const written = pen.out !== "" || past.length > 0;
 

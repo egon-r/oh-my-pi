@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Inline images in Kitty-graphics terminals without Unicode placeholders no longer leave slices drawn over other text as they scroll out of view: a placement whose row is rewritten or erased on the main screen is now deleted.
+
 ## [19.8.7] - 2026-12-21
 
 ### Added

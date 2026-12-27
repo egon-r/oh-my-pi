@@ -178,6 +178,27 @@ describe("images", () => {
 		expect(vt.screen().slice(0, 4)).toEqual(["b", "c", "d", "status"]);
 	});
 
+	it("deletes a direct kitty placement it writes over, and keeps one that moved or went into history", () => {
+		const band = (p: number) => `\x1b_Ga=p,q=2,C=1,i=7,p=${p},x=0,y=0,w=1,h=1,c=1,r=1\x1b\\`;
+		const gone = (p: number) => `\x1b_Ga=d,d=i,i=7,p=${p},q=2\x1b\\`;
+		const vt = new Vt({ rows: 6 });
+		vt.present({ viewport: ["a", band(1), band(2), "status"], cursor: null });
+		// The image moved up without a line feed, so its first band is no longer drawn anywhere.
+		const cut = vt.writes.length;
+		vt.present({ viewport: [band(2), "b", "c", "status"], cursor: null });
+		expect(vt.since(cut)).toContain(gone(1));
+		expect(vt.since(cut)).not.toContain(gone(2));
+		// Committed to history: the terminal keeps it with its row.
+		const committed = vt.writes.length;
+		vt.present({ history: { id: 1, rows: [band(2)] }, viewport: ["b", "c", "status"], cursor: null });
+		expect(vt.since(committed)).not.toContain("a=d");
+		// A shrinking viewport erases below itself, which leaves placements too.
+		vt.present({ viewport: ["b", "c", band(3), "status"], cursor: null });
+		const shrunk = vt.writes.length;
+		vt.present({ viewport: ["b", "c"], cursor: null });
+		expect(vt.since(shrunk)).toContain(gone(3));
+	});
+
 	it("erases an anchored image's last row before drawing the image, never after", () => {
 		const vt = new Vt({ columns: 30, rows: 8 });
 		vt.present({ viewport: ["prose", "stale one", "stale two", "stale three", "more"], cursor: null });

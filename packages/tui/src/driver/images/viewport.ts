@@ -11,6 +11,37 @@ const ANCHOR = /\x1b7\x1b\[(\d+)A/;
 const TMUX = "\x1bPtmux;";
 const ST = "\x1b\\";
 const DIRECT_KITTY = /\x1b_Ga=p,q=2,C=1,i=(\d+),p=(\d+),/;
+const DIRECT_KITTY_ALL = new RegExp(DIRECT_KITTY, "g");
+
+/** The multiplexer passthrough a graphics row is wrapped in. */
+function rowMultiplexer(row: string): "tmux" | "screen" | null {
+	return row.includes(TMUX) ? "tmux" : row.includes("\x1bP\x1b_G") ? "screen" : null;
+}
+
+/**
+ * Deletes for the direct Kitty placements a normal-screen write draws over: those of a row of
+ * `shown` that `next` changes or drops, and that no row of `next` places again (placing one
+ * again moves it). A terminal keeps a placement under text written over it, where it would
+ * stay on top of the new rows. Rows of `next` are matched by index: what the write scrolls
+ * into history it places again there.
+ */
+export function overwrittenPlacements(shown: readonly string[], next: readonly string[]): string {
+	const gone = new Map<string, string>();
+	for (let row = 0; row < shown.length; row++) {
+		const old = shown[row]!;
+		if (old === next[row] || !old.includes("\x1b_Ga=p,")) continue;
+		for (const match of old.matchAll(DIRECT_KITTY_ALL)) {
+			const deletion = kittyDeletePlacement(Number(match[1]), Number(match[2]), rowMultiplexer(old));
+			gone.set(`${match[1]},${match[2]}`, deletion);
+		}
+	}
+	if (gone.size === 0) return "";
+	for (const row of next) {
+		if (!row.includes("\x1b_Ga=p,")) continue;
+		for (const match of row.matchAll(DIRECT_KITTY_ALL)) gone.delete(`${match[1]},${match[2]}`);
+	}
+	return [...gone.values()].join("");
+}
 const DRAW = /\x1b(?:_Ga=[pT],|\]1337;File=|P(?:[\d;]*q|tmux;|\x1b(?:_G|\]1337;)))/;
 
 interface Anchored {
@@ -105,10 +136,9 @@ export function alternatePlacement(row: string, y: number): { row: string; delet
 	const id = Number(match[1]);
 	const placement = 0x100_0000 + y;
 	const at = match.index + match[0].length - match[2]!.length - 1;
-	const multiplexer = row.includes(TMUX) ? "tmux" : row.includes("\x1bP\x1b_G") ? "screen" : null;
 	return {
 		row: row.slice(0, at) + placement + row.slice(at + match[2]!.length),
-		deletion: kittyDeletePlacement(id, placement, multiplexer),
+		deletion: kittyDeletePlacement(id, placement, rowMultiplexer(row)),
 	};
 }
 
