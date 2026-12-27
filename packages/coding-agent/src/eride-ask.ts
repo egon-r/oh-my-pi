@@ -74,6 +74,8 @@ export type ErideField =
 			options: ErideOption[];
 			other?: boolean;
 			other_text?: string;
+			/** The options take a note each (`n`); the reply carries them by index. */
+			notes?: boolean;
 	  }
 	| {
 			field: "text" | "number" | "date" | "datetime";
@@ -187,6 +189,7 @@ function wireField(field: ChoiceField | TextField, id: string, label: string): E
 			...base,
 			options,
 			...(field.other ? { other: true } : {}),
+			notes: true,
 		};
 	}
 	if (field.type === "number" || field.type === "range") {
@@ -314,6 +317,21 @@ export function formResult(
 			const enabled = field.options.flatMap((option, at) => (option.disabled ? [] : [at]));
 			const checked = new Set((answer?.picks ?? []).flatMap(pick => enabled[pick] ?? []));
 			value = choiceValue(field, checked, answer?.other);
+			// An option's note rides with the answer, on a chosen option or not (`unchosen`), as a deck card's does.
+			(answer?.notes ?? []).forEach((text, at) => {
+				const said = text.trim();
+				const optionAt = enabled[at];
+				if (!said || optionAt === undefined) return;
+				const option = field.options[optionAt];
+				const chosen = checked.has(optionAt);
+				notes.push({
+					name: field.name,
+					question: fieldQuestions(form).get(field) ?? field.name,
+					option: flattenLine(spansText(option.label)) || option.value,
+					...(chosen ? { value: option.value } : { unchosen: true }),
+					text: said,
+				});
+			});
 		} else {
 			value = textValue(field, String(answer?.text ?? answer?.number ?? ""));
 		}
