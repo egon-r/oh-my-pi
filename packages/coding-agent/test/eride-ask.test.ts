@@ -113,6 +113,7 @@ describe("eride form request", () => {
 				{ label: "RC", chosen: false },
 			],
 			other: true,
+			notes: true,
 		});
 		expect(items.filter(item => "kind" in item)).toEqual([{ kind: "body", text: "Ship the new build." }]);
 	});
@@ -124,6 +125,7 @@ describe("eride form request", () => {
 			field: "single",
 			options: [{ label: "Stable", chosen: true }, { label: "RC" }],
 			other: true,
+			notes: true,
 		});
 		const bits = items.find(item => "field" in item && "options" in item && item.field === "multi");
 		expect(bits).toMatchObject({
@@ -131,6 +133,7 @@ describe("eride form request", () => {
 			label: "Include",
 			options: [{ label: "Notes" }, { label: "Binaries" }],
 			other: true,
+			notes: true,
 		});
 		const msg = items.find(item => "field" in item && item.field === "text");
 		expect(msg).toMatchObject({
@@ -216,6 +219,23 @@ describe("eride form reply", () => {
 				{ name: "a", question: "First?", option: "Drop", value: false, text: "too old" },
 				{ name: "b", question: "Second?", option: "Skip", text: "later" },
 			],
+		});
+	});
+
+	it("carries an option's note with its answer, chosen or not", () => {
+		const form = parseHtmlForm(FORM);
+		// eride numbers notes by the option index it sent, disabled options gone; the RC option (index 1) is
+		// noted without being chosen, and the Other text rides as it does.
+		const result = formResult(form, answer([{ id: "0", picks: [], other: "edge", notes: ["", "too bleeding"] }]));
+		expect(result).toEqual({
+			data: { ctx: "abc", channel: "edge", bits: [], msg: "", retries: "" },
+			notes: [{ name: "channel", question: "Which channel?", option: "RC", unchosen: true, text: "too bleeding" }],
+		});
+		// A chosen checkbox's note reports the value it submits, and an empty note is none.
+		const bits = formResult(form, answer([{ id: "1", picks: [1], notes: ["", "keep the old ones"] }]));
+		expect(bits).toEqual({
+			data: { ctx: "abc", bits: ["bin"], msg: "", retries: "" },
+			notes: [{ name: "bits", question: "Include", option: "Binaries", value: "bin", text: "keep the old ones" }],
 		});
 	});
 
