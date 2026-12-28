@@ -422,7 +422,7 @@ Existing suites run unchanged: `executor-soft-budget`, `executor-wall-clock`, `r
 - Fork-only logic in **new files** with their own tests (precedent: `utils/eride-restore.ts` plus `test/eride-restore.test.ts`, 382 new lines in two new files; the integration commit touched four existing files for 28 insertions and 5 deletions).
 - Touch points are one to a few lines. No edits inside `processEvent`.
 - One logical change per commit, conventional subjects (`feat(coding-agent): …`).
-- User-facing entry under `## [Unreleased]` in `packages/coding-agent/CHANGELOG.md`; a bullet under "Changes on top of upstream" in `DOWNSTREAM.md`; release as `<upstream>-egon.N`.
+- User-facing entry under `## [Unreleased]` in `packages/coding-agent/CHANGELOG.md`; a bullet under "Changes on top of upstream" in `DOWNSTREAM_CHANGELOG.md`; release as `<upstream>-egon.N`.
 - Merge upstream **release tags only**, never `upstream/main`.
 - Prompts as `.md` templates; settings via `register()` in a domain file; `#private` fields; no inline imports; central helpers first; `bun check`, never `tsc`.
 

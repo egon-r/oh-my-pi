@@ -508,7 +508,7 @@ Section 6 lists every test. Put them in `packages/coding-agent/test/fork/model-p
 | `docs/prewalk.md` | `D11` | In "Subagent prewalk", add one sentence: a strict agent with an unusable unconditional target is refused at spawn. |
 | `docs/tools/task.md` | `D12` | In "Model priority" (L125) add that a strict agent never falls back to the parent session's model. |
 | `packages/coding-agent/CHANGELOG.md` | `D15` | Under `## [Unreleased]` → `### Added`, one line: `- Agent frontmatter \`model-policy: strict\` (or the \`task.agentModelPolicy\` record) makes a subagent refuse to spawn instead of silently running on the parent session's model: an unresolved role or selector, a model without working credentials, an unavailable prewalk target, or only the default fallback chain each fail the spawn with an error naming the agent and the fix` |
-| `DOWNSTREAM.md` | `D16` | One bullet under "Changes on top of upstream", in the style of the existing entries, pointing at `packages/coding-agent/src/fork/model-policy.ts`. |
+| `DOWNSTREAM_CHANGELOG.md` | `D16` | One bullet under "Changes on top of upstream", in the style of the existing entries, pointing at `packages/coding-agent/src/fork/model-policy.ts`. |
 
 Changelog rules: one line, user-facing, no root-cause narration, under `[Unreleased]` only.
 
@@ -677,7 +677,7 @@ All must hold. Each line is verified by the named test or command.
 - [ ] An agent with a declared but unusable prewalk target is refused before any session file exists — S5.
 - [ ] Non-strict agents are unchanged — S4, S8, and every file in 6.5 passing without edits.
 - [ ] A project layer can add strictness and cannot remove it — P4, P5.
-- [ ] `bun check` passes; the four docs, the changelog line and the `DOWNSTREAM.md` bullet are in place.
+- [ ] `bun check` passes; the four docs, the changelog line and the `DOWNSTREAM_CHANGELOG.md` bullet are in place.
 - [ ] The manual repro in [`04-verification.md`](04-verification.md#2-manual-reproduction) shows the refusal in a real session (only possible once a build is installed; report it as not run if you cannot).
 
 ## 8. Traps
@@ -722,7 +722,7 @@ Upstream files edited (lines added/removed each): <path> +a/-d …
 New tests:        <count> passing
 Existing tests (6.5): <files> — <pass/fail counts>, edited: none
 bun check:        <pass|fail; if fail, which files and whether they are yours>
-Docs/changelog/DOWNSTREAM.md: <done|not done>
+Docs/changelog/DOWNSTREAM_CHANGELOG.md: <done|not done>
 Manual repro (04-verification.md §2): <done: result | not run: why>
 Deviations from the spec: <none|list with reason>
 Open issues noticed: <none|list>

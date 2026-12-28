@@ -52,7 +52,7 @@ Short names used in the tables below.
 | `test-parked-prewalk` | `packages/coding-agent/test/task/parked-subagent-prewalk-revive.test.ts` |
 | `test-subagent-advisor` | `packages/coding-agent/test/subagent-advisor.test.ts` |
 | `test-helpers` | `packages/coding-agent/test/helpers/ucodingagen9.ts` |
-| `downstream` | `DOWNSTREAM.md` |
+| `downstream` | `DOWNSTREAM_CHANGELOG.md` |
 
 ## 1. Glossary
 
