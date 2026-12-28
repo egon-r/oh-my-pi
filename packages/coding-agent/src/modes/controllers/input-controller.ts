@@ -907,7 +907,7 @@ export class InputController {
 
 	/** Shift+Tab, Tab's way back: from the composer to the ask waiting above it, else the effort cycle. */
 	cycleThinkingFromComposer(): void {
-		if (this.ctx.focusAsk()) return;
+		if (this.ctx.answerAskHere() || this.ctx.focusAsk()) return;
 		hintUsage.record("effort");
 		this.cycleThinkingLevel();
 	}

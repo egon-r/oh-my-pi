@@ -90,6 +90,8 @@ export interface ApprovalDialogOptions {
 	onTimeoutReset?(): void;
 	/** Clock (ms), for the arming delay. */
 	readonly now?: () => number;
+	/** When a dialog built out of sight came on screen: the arming delay counts from then. */
+	shownAt?(): number | undefined;
 }
 
 export interface ApprovalDialogProps {
@@ -198,7 +200,7 @@ export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 		if (id === "session") return options.session!.label;
 		return "Deny";
 	};
-	const armed = () => now() - openedAt >= APPROVE_ARM_MS;
+	const armed = () => now() - (options.shownAt?.() ?? openedAt) >= APPROVE_ARM_MS;
 	const choose = (id: string) => {
 		if (!ids.includes(id)) return;
 		if (id === "remember") remember.set(!untrack(remember));

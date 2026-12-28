@@ -20,6 +20,10 @@ import { ExtensionUiController } from "../../../src/modes/controllers/extension-
 import { InputController } from "../../../src/modes/controllers/input-controller";
 import type { InteractiveModeContext } from "../../../src/modes/types";
 import { initTheme } from "../../../src/ui/theme/service";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createErideApprovalExtension } from "../../../src/eride-ask";
 import * as externalEditor from "../../../src/utils/external-editor";
 import {
 	disposeProgramStatus,
@@ -31,7 +35,15 @@ import * as titleGenerator from "../../../src/utils/title-generator";
 import { attachTerminal, createInteractiveModeContext } from "../../helpers/interactive-mode-context";
 
 beforeAll(() => initTheme());
-afterEach(() => vi.restoreAllMocks());
+// A test run inside an eride window must not send its questions there.
+const erideEnv = { ERIDE_SOCKET: Bun.env.ERIDE_SOCKET, ERIDE_WINDOW: Bun.env.ERIDE_WINDOW };
+beforeEach(() => {
+	for (const key of Object.keys(erideEnv)) delete process.env[key];
+});
+afterEach(() => {
+	for (const [key, value] of Object.entries(erideEnv)) if (value !== undefined) process.env[key] = value;
+	vi.restoreAllMocks();
+});
 
 function makeHarness(settings?: Settings) {
 	let uiContext: ExtensionUIContext | undefined;
@@ -1113,5 +1125,167 @@ describe("ExtensionUiController search selector", () => {
 		expect(h.screen()).toContain("hit x");
 		h.press("enter");
 		expect(await picked).toBe("x");
+	});
+});
+
+describe("ExtensionUiController inside eride", () => {
+	const stops: (() => void)[] = [];
+	afterEach(() => {
+		for (const stop of stops.splice(0)) stop();
+	});
+
+	/** A fake eride: `reply` sends the one final reply; `hungUp` resolves when omp closes the request. */
+	function eride() {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-eride-"));
+		const socketPath = path.join(dir, "eride.sock");
+		const got = Promise.withResolvers<{ write(data: string): void; end(): void }>();
+		const hungUp = Promise.withResolvers<void>();
+		const server = Bun.listen({
+			unix: socketPath,
+			socket: {
+				data: socket => got.resolve(socket),
+				close: () => hungUp.resolve(),
+			},
+		});
+		stops.push(() => {
+			server.stop(true);
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		process.env.ERIDE_SOCKET = socketPath;
+		process.env.ERIDE_WINDOW = "3";
+		return {
+			hungUp: hungUp.promise,
+			async reply(line: string) {
+				const socket = await got.promise;
+				socket.write(`${line}\n`);
+				socket.end();
+			},
+		};
+	}
+
+	const answered = '{"status":"answered","answers":[{"id":"0","picks":[1]}]}';
+
+	/** Waits until the screen shows `text`: eride's side arrives over a real socket. */
+	async function shows(h: ReturnType<typeof makeHarness>, text: string): Promise<void> {
+		while (!h.screen().includes(text)) await Bun.sleep(1);
+	}
+
+	it("draws a status line in place of the form, the keys staying with the composer, and takes eride's answer", async () => {
+		const fake = eride();
+		const h = makeHarness();
+		const note = vi.spyOn(h.controller, "showHookNotify");
+		const pending = h.controller.showDeclinableFormDialog(formHtml);
+		expect(h.screen()).toContain("waiting for your answer in eride");
+		expect(h.screen()).not.toContain("Postgres");
+		expect(h.composerFocused()).toBe(true);
+		expect(h.controller.focusAsk()).toBe(false);
+		await fake.reply(answered);
+		expect(await pending).toEqual({ data: { db: "postgres" } });
+		expect(h.askSlot()).toBe(false);
+		expect(note).toHaveBeenCalledWith(expect.stringContaining("db: postgres"), "info");
+	});
+
+	it.each([
+		["refuses the request", () => eride().reply("error: unknown command")],
+		["withdraws it", () => eride().reply('{"status":"withdrawn"}')],
+		[
+			"is unreachable",
+			async () => {
+				process.env.ERIDE_SOCKET = path.join(os.tmpdir(), "omp-no-eride.sock");
+				process.env.ERIDE_WINDOW = "3";
+			},
+		],
+	])("shows the form when eride %s", async (_name, arrange) => {
+		const replied = arrange();
+		const h = makeHarness();
+		const pending = h.controller.showFormDialog(formHtml);
+		await replied;
+		await shows(h, "Postgres");
+		expect(h.composerFocused()).toBe(false);
+		h.press("down", "space", "tab", "enter");
+		expect(await pending).toEqual({ data: { db: "postgres" } });
+	});
+
+	it("shows the form on the answer-here key and hangs up on eride once answered there", async () => {
+		const fake = eride();
+		const h = makeHarness();
+		h.ctx.focusAsk = () => h.controller.focusAsk();
+		h.ctx.answerAskHere = () => h.controller.answerAskHere();
+		const input = new InputController(h.ctx);
+		const pending = h.controller.showFormDialog(formHtml);
+		input.cycleThinkingFromComposer();
+		expect(h.screen()).toContain("Postgres");
+		expect(h.composerFocused()).toBe(false);
+		h.press("down", "space", "tab", "enter");
+		expect(await pending).toEqual({ data: { db: "postgres" } });
+		await fake.hungUp;
+	});
+
+	it("still times out a form eride holds", async () => {
+		eride();
+		const h = makeHarness();
+		const result = await h.controller.showFormDialog(formHtml, { timeout: 20 });
+		expect(result?.timedOut).toBe(true);
+		expect(h.askSlot()).toBe(false);
+	});
+
+	/** The approval extension's request for one call, as the broker raises it before the dialog opens. */
+	function requestApproval(h: ReturnType<typeof makeHarness>) {
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+		createErideApprovalExtension()({
+			on: (name: string, handler: (event: unknown, ctx: unknown) => void) => handlers.set(name, handler),
+			getSessionName: () => undefined,
+			sendUserMessage: async () => {},
+		} as never);
+		const prompt = { full: "Command: rm -rf build", compact: "Run bash?", shellCommand: "rm -rf build" };
+		const answer = Promise.withResolvers<unknown>();
+		const dialog = new AbortController();
+		handlers.get("tool_approval_requested")!(
+			{ approvalId: "ap-1", toolCallId: "call-1", toolName: "bash", prompt, answerable: true },
+			{
+				ui: { notify: () => {} },
+				resolveToolApproval: (_id: string, value: unknown) => {
+					answer.resolve(value);
+					dialog.abort();
+					return true;
+				},
+			},
+		);
+		const local = h.controller.showCollabAwareApproval(prompt, { toolCallId: "call-1", signal: dialog.signal });
+		stops.push(() => handlers.get("tool_approval_resolved")!({ approvalId: "ap-1" }, {}));
+		return { local, answer: answer.promise };
+	}
+
+	it("keeps an approval eride holds out of the TUI and lets eride answer it", async () => {
+		const fake = eride();
+		const h = makeHarness();
+		const { local, answer } = requestApproval(h);
+		expect(h.screen()).toContain("waiting for your answer in eride");
+		expect(h.screen()).not.toContain("Approve");
+		expect(h.composerFocused()).toBe(true);
+		await fake.reply('{"status":"answered","choice":"once"}');
+		expect(await answer).toBe("once");
+		await local.catch(() => {});
+		expect(h.approvalSlot()).toBe(false);
+	});
+
+	it("shows the approval dialog on the answer-here key, and when eride cannot take it", async () => {
+		eride();
+		const h = makeHarness();
+		const { local } = requestApproval(h);
+		expect(h.controller.answerAskHere()).toBe(true);
+		expect(h.screen()).toContain("Approve");
+		expect(h.composerFocused()).toBe(false);
+		h.press("escape");
+		expect(await local).toBe("deny");
+
+		const refused = eride();
+		const other = makeHarness();
+		const again = requestApproval(other);
+		await refused.reply("error: full");
+		await shows(other, "Approve");
+		expect(other.composerFocused()).toBe(false);
+		other.press("escape");
+		expect(await again.local).toBe("deny");
 	});
 });
