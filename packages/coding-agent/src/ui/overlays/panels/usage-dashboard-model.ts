@@ -472,6 +472,12 @@ export interface UsageDashboardOptions extends UsageDashboardData {
 	readonly loadActivity: (push: (points: DailyActivityPoint[]) => void, signal: AbortSignal) => Promise<void>;
 	/** Re-fetch the reports (`r`); null when nothing came back. */
 	readonly refresh?: () => Promise<UsageDashboardData | null>;
+	/** Timed `refresh` while open (`a` cycles the interval). */
+	readonly autoRefresh?: {
+		/** Interval in ms; null when off. */
+		readonly intervalMs: () => number | null;
+		readonly cycle: () => void;
+	};
 	readonly onClose: () => void;
 	/** Terminal rows (the sheet fills them). */
 	readonly terminalRows: () => number;
@@ -503,6 +509,10 @@ export class UsageDashboardModel {
 	readonly #abort = new AbortController();
 	/** Settles when the activity load does. */
 	readonly loaded: Promise<void>;
+	/** Start of the running auto-refresh countdown. */
+	#countdownFrom = 0;
+	#shownAuto: string | undefined;
+	#ticker: NodeJS.Timeout | undefined;
 
 	constructor(readonly options: UsageDashboardOptions) {
 		this.data = {
@@ -512,6 +522,48 @@ export class UsageDashboardModel {
 		};
 		this.#setData(this.data);
 		this.loaded = this.#load();
+		if (options.refresh && options.autoRefresh) {
+			this.#countdownFrom = this.nowMs;
+			this.#shownAuto = this.autoLabel();
+			this.#ticker = setInterval(() => this.tick(), 1000);
+			this.#ticker.unref();
+		}
+	}
+
+	/** `auto 15m · next 12m`, `auto off`; undefined without auto refresh. */
+	autoLabel(): string | undefined {
+		const auto = this.options.refresh && this.options.autoRefresh;
+		if (!auto) return undefined;
+		const interval = auto.intervalMs();
+		if (interval === null) return "auto off";
+		const every = `auto ${interval / 60_000}m`;
+		const left = this.#countdownFrom + interval - this.now();
+		if (this.refreshing || left <= 0) return every;
+		return `${every} · next ${left > 60_000 ? `${Math.ceil(left / 60_000)}m` : `${Math.ceil(left / 1000)}s`}`;
+	}
+
+	/** Once a second: refresh when due, repaint when the countdown text changes. */
+	tick(): void {
+		if (this.#closed || this.refreshing) return;
+		const interval = this.options.autoRefresh?.intervalMs() ?? null;
+		if (interval !== null && this.now() - this.#countdownFrom >= interval) {
+			void this.refresh();
+			return;
+		}
+		const label = this.autoLabel();
+		if (label === this.#shownAuto) return;
+		this.#shownAuto = label;
+		this.nowMs = this.now();
+		this.touch();
+	}
+
+	cycleAutoRefresh(): void {
+		const auto = this.options.autoRefresh;
+		if (!auto || this.#closed) return;
+		auto.cycle();
+		this.#countdownFrom = this.now();
+		this.#shownAuto = this.autoLabel();
+		this.touch();
 	}
 
 	#setData(data: UsageDashboardData): void {
@@ -593,6 +645,9 @@ export class UsageDashboardModel {
 			this.refreshError = error instanceof Error ? error.message : String(error);
 		} finally {
 			this.refreshing = false;
+			// A manual or failed refresh restarts the countdown too.
+			this.#countdownFrom = this.now();
+			this.#shownAuto = this.autoLabel();
 			if (!this.#closed) this.touch();
 		}
 	}
@@ -606,6 +661,7 @@ export class UsageDashboardModel {
 	close(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		clearInterval(this.#ticker);
 		this.#abort.abort();
 		this.options.onClose();
 	}
@@ -625,6 +681,7 @@ export class UsageDashboardModel {
 		else if (key === "end") this.scrollBy(Number.MAX_SAFE_INTEGER);
 		else if (key === "escape" || key === "q") this.back();
 		else if (key === "r") void this.refresh();
+		else if (key === "a") this.cycleAutoRefresh();
 		else if (key === "tab") this.setView(this.view === "overview" ? "detail" : "overview");
 		else if ((key === "enter" || key === "d") && this.view === "overview") this.setView("detail");
 		else return false;

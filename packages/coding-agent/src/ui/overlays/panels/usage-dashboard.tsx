@@ -808,6 +808,7 @@ export function UsageDashboard(props: { readonly model: UsageDashboardModel }): 
 					onKey={key => model.key(key.id)}
 					onAction={act => {
 						if (act === "refresh") void model.refresh();
+						else if (act === "autorefresh") model.cycleAutoRefresh();
 						else if (act === "close") model.close();
 					}}
 					onSelect={(item, event) => {
@@ -825,6 +826,9 @@ export function UsageDashboard(props: { readonly model: UsageDashboardModel }): 
 					</col>
 					<row key="actions" role="omp.actions" align="center" gap="sm">
 						<spacer grow={1} />
+						{model.autoLabel() && (
+							<ActionButton id="autorefresh" label={model.autoLabel()!} title="Auto refresh  a" keys={["a"]} />
+						)}
 						{view === "overview" ? (
 							<ActionButton
 								id="close"

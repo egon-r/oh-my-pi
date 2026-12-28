@@ -101,6 +101,15 @@ export function parseResumePrefix(raw: string | undefined): string[] {
 	return isValidProgram(words[0]) ? words : [];
 }
 
+/** Whether the `/usage` view is open, so a relaunch passes `--usage` to reopen it. */
+let usageViewOpen = false;
+
+/** Record the `/usage` view opening or closing and re-report the resume command. */
+export function setResumeUsageView(open: boolean): void {
+	usageViewOpen = open;
+	reportProgramResume();
+}
+
 /**
  * Build the argv to relaunch/resume omp with its current flags, active profile,
  * current working directory (when `--cwd` was supplied at launch), and optional
@@ -141,6 +150,7 @@ export function buildResumeArgv(
 		// `<base> --restore <under-pattern>` with kept launch flags following (OSC 7577).
 		...(sessionFile ? ["--restore", path.resolve(sessionFile)] : []),
 		...flags,
+		...(usageViewOpen ? ["--usage"] : []),
 	];
 	if (dropped.get("--cwd")) cmd.push("--cwd", path.resolve(cwd));
 	if (activeProfile) cmd.push("--profile", activeProfile);
@@ -280,6 +290,7 @@ export function disposeProgramResume(): void {
 
 /** Reset module state for unit tests. */
 export function resetProgramResumeForTests(): void {
+	usageViewOpen = false;
 	resetProgramResumeTokenForTests();
 	runtime.source = undefined;
 	runtime.reportedKey = undefined;

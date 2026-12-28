@@ -279,7 +279,20 @@ defineRolePainter("col", "omp.usage.dashboard", (node, cx): Block => {
 				...weeklyTargetLines(theme, model.paces, model.nowMs, inner),
 				...calendarLines(theme, model, inner),
 			];
-	const bodyRows = Math.max(5, height - 5);
+	const scrollHint = `${selectNavGlyphs()} scroll`;
+	const keyHints = [
+		model.options.refresh && "r refresh",
+		detail ? `${keyGlyph("tab")} overview` : `${bindingGlyph("tui.select.confirm", "enter")} details`,
+		`${bindingGlyph("tui.select.cancel", "escape")} ${detail ? "back" : "close"}`,
+	]
+		.filter(Boolean)
+		.join(" · ");
+	// The auto-refresh countdown sits bottom right: at the end of the hint row, or below it when too narrow.
+	const inside = cx.width - 4;
+	const auto = model.autoLabel();
+	const autoText = auto ? `a ${auto}` : "";
+	const below = autoText !== "" && visibleWidth(`${scrollHint} · ${keyHints}`) + visibleWidth(autoText) >= inside;
+	const bodyRows = Math.max(5, height - (below ? 6 : 5));
 	model.viewportRows = bodyRows;
 	const maxScroll = Math.max(0, body.length - bodyRows);
 	if (model.scroll > maxScroll) model.scroll = maxScroll;
@@ -289,17 +302,18 @@ defineRolePainter("col", "omp.usage.dashboard", (node, cx): Block => {
 		: fetchedAt
 			? `checked ${formatDuration(model.nowMs - fetchedAt)} ago`
 			: "";
-	const hints = [
-		maxScroll > 0 && `${selectNavGlyphs()} scroll`,
-		model.options.refresh && "r refresh",
-		detail ? `${keyGlyph("tab")} overview` : `${bindingGlyph("tui.select.confirm", "enter")} details`,
-		`${bindingGlyph("tui.select.cancel", "escape")} ${detail ? "back" : "close"}`,
-	]
-		.filter(Boolean)
-		.join(" · ");
+	const hints = maxScroll > 0 ? `${scrollHint} · ${keyHints}` : keyHints;
+	// Right-aligns the countdown after the hints, or alone on the row below.
+	const gap = " ".repeat(Math.max(0, inside - (below ? 0 : visibleWidth(hints)) - visibleWidth(autoText)));
+	const footer = !autoText ? [hints] : below ? [hints, `${gap}${autoText}`] : [`${hints}${gap}${autoText}`];
 	const shown = body.slice(model.scroll, model.scroll + bodyRows);
 	while (shown.length < bodyRows) shown.push("");
-	const content = [checked && theme.fg("dim", checked), ...shown, DIVIDER, theme.fg("dim", hints)];
+	const content = [
+		checked && theme.fg("dim", checked),
+		...shown,
+		DIVIDER,
+		...footer.map(line => theme.fg("dim", line)),
+	];
 	const rows = boxRows(
 		theme,
 		detail ? "Usage · Details" : "Usage",

@@ -37,6 +37,9 @@ import type { ModelSpeed } from "../../config/service-tier";
 import { configuredProviderIconValue, saveProviderIcon } from "../../config/provider-icons";
 import { settings } from "../../config/settings";
 import { anonymizeUsage, cfgUsageAnonymize } from "../../fork/usage-anonymity";
+import { cycleUsageAutoRefresh, usageAutoRefreshMs } from "../../fork/usage-refresh";
+import { reportErideRestore } from "../../utils/eride-restore";
+import { setResumeUsageView } from "../../utils/program-resume";
 import { createSettingsHost } from "../../config/settings-ui";
 import { createPluginSettingsHost } from "../../extensibility/plugins/settings-host";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
@@ -679,9 +682,16 @@ export class SelectorController {
 				const refreshed = await requestUsageReports(this.ctx.session);
 				return refreshed && dashboardData(refreshed);
 			},
+			autoRefresh: {
+				intervalMs: () => usageAutoRefreshMs(this.ctx.session.settings),
+				cycle: () => cycleUsageAutoRefresh(this.ctx.session.settings),
+			},
 			terminalRows: () => size().rows,
 			onClose: () => menu.handle?.close(),
 		});
+		// A relaunch (eride restore, `/restart`) reopens the view.
+		setResumeUsageView(true);
+		reportErideRestore();
 		// Keep focus on the stable layer when the dashboard rebuilds its body.
 		menu.handle = this.#showScreen(
 			() =>
@@ -692,6 +702,8 @@ export class SelectorController {
 				onClose: () => {
 					this.#releaseMenu(kind, menu);
 					dashboard.close();
+					setResumeUsageView(false);
+					reportErideRestore();
 				},
 			},
 		);

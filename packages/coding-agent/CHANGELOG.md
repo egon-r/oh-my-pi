@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+
+
 ### Changed
 
 - In an eride window (`ERIDE_SOCKET` and `ERIDE_WINDOW` set), the system prompt tells the main agent how to use eride's splits, browser windows and dialogs instead of listing the eride MCP tools, and its internal URL list is shorter, with the full text in `help://read/urls`. Outside eride the prompt is unchanged.

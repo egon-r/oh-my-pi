@@ -159,6 +159,7 @@ export const launchHelp = {
 		"no-context-files": Flags.boolean({ description: "Disable context files (AGENTS.md, CLAUDE.md, ...)" }),
 		export: Flags.string({ description: "Export session file to HTML and exit" }),
 		"no-title": Flags.boolean({ description: "Disable title auto-generation" }),
+		usage: Flags.boolean({ description: "Open the /usage view at startup" }),
 		clean: Flags.boolean({
 			description:
 				"Bare session: no context files, rules, skills, extensions, MCP, memory, LSP or titles. Tools: read, bash, edit, write, grep, glob, or exactly --tools. Pair with --model <id>:<effort>",

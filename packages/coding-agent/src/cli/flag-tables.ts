@@ -116,6 +116,8 @@ const BOOLEAN_FIELDS = {
 	"--no-rules": "noRules",
 	"--no-context-files": "noContextFiles",
 	"--no-title": "noTitle",
+	/** Open the `/usage` view at startup (the resume command of a session that had it open). */
+	"--usage": "usage",
 	/** Expands to the isolation switches above (`fork/clean-launch.ts`). */
 	"--clean": "clean",
 	/** RPC modes only: run extensions without a UI; `rpc-ui` tool UI remains enabled. */
@@ -338,6 +340,8 @@ const ONE_SHOT_LAUNCH_FLAGS: Readonly<Record<string, true>> = {
 	"--goal": true,
 	// The relaunch reopens its session with `--restore`, which `--session-id` cannot accompany.
 	"--session-id": true,
+	// Re-added by `buildResumeArgv` only while the view is still open.
+	"--usage": true,
 };
 
 /**

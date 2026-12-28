@@ -155,6 +155,7 @@ import { automaticThinkingLevel, concreteThinkingLevel, parseConfiguredThinkingL
 import type { LspStartupServerInfo } from "./tools";
 import { getChangelogPath, readLastChangelogVersion, resolveStartupChangelogForDisplay } from "./utils/changelog";
 import { EventBus } from "./utils/event-bus";
+import { setResumeUsageView } from "./utils/program-resume";
 import { resolveFirstLaunchPythonEvalWarning } from "./eval/startup-warning";
 import {
 	OUTPUT_SCHEMA_MODE_REQUIRES_SCHEMA,
@@ -735,11 +736,15 @@ async function runInteractiveMode(
 	startupRestore?: () => Promise<RestoreOutcome>,
 	modelFallbackMessage?: string,
 	initialAudios?: AudioContent[],
+	openUsage?: boolean,
 ): Promise<void> {
 	// Captured before setup: the setup wizard may replace the model the fallback warning describes.
 	const modelBeforeSetup = session.model;
 	// Interactive-only graph boundary; login dialogs and overlays load on first real use.
 	const { InteractiveMode: InteractiveModeConstructor } = await import("./modes/interactive-mode");
+	// Before `init` reports the resume command: a relaunch during the usage fetch keeps the view.
+	if (openUsage) setResumeUsageView(true);
+
 	let mode: InteractiveMode;
 	try {
 		// The interactive mode adopts a started frame; a frame still starting would be started twice.
@@ -912,6 +917,8 @@ async function runInteractiveMode(
 		}
 	};
 	if (startupGoal !== undefined) await reportErrors(() => mode.startGoalAtStartup(startupGoal));
+	if (openUsage) void reportErrors(() => mode.handleUsageCommand());
+
 	if (startupRestore) {
 		await reportErrors(async () => {
 			const { turn, subagents } = await startupRestore();
@@ -2740,6 +2747,7 @@ export async function runRootCommand(
 						: undefined,
 					modelFallbackMessage,
 					initialAudios,
+					parsedArgs.usage,
 				);
 			} finally {
 				startupLease?.dispose();
