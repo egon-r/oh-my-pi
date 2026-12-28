@@ -9,6 +9,7 @@ import { createSpotlightClient, spotlightAllowed } from "./access";
 import type { ModelRegistry } from "../config/model-registry";
 import {
 	cfgSpotlightExperimentEnabled,
+	cfgSpotlightExperimentFind,
 	cfgSpotlightExperimentHoldout,
 	cfgSpotlightExperimentScoreFree,
 	cfgSpotlightExperimentTools,
@@ -222,14 +223,14 @@ export function startSpotlightExperiment(
 }
 
 /**
- * How `omp find` ranks filenames outside a session: Spotlight's handle when {@link spotlightAllowed}, else undefined
- * (the judge ranks). Nothing is journaled, since no session exists.
+ * How `omp find` ranks filenames outside a session: Spotlight's handle when {@link spotlightAllowed} and
+ * `spotlight.experiment.find` is on, else undefined (the judge ranks). Nothing is journaled, since no session exists.
  */
 export function standaloneFindSpotlight(
 	settings: Settings,
 	registry?: ModelRegistry,
 ): Pick<SpotlightSession, "client" | "thinking"> | undefined {
-	if (!spotlightAllowed(settings)) return undefined;
+	if (!spotlightAllowed(settings) || !cfgSpotlightExperimentFind.get(settings)) return undefined;
 	return { client: createSpotlightClient(settings, { registry }), thinking: cfgSpotlightThinking.get(settings) };
 }
 

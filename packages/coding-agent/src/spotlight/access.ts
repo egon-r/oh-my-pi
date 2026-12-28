@@ -11,7 +11,7 @@ import type { JudgmentUsage } from "../judgment";
 import type { AuthStorage } from "../session/auth-storage";
 import { peekStencilAuth, type StencilCredential } from "../stencil/credential";
 import { RerankRanker, rerankRoleModel } from "./rerank-ranker";
-import { SpotlightClient, spotlightAccess } from "./client";
+import { clearSpotlightDenial, SpotlightClient, spotlightAccess } from "./client";
 import { createModelRanker, spotlightModelRole } from "./model-ranker";
 import { cfgSpotlightExperimentEnabled, cfgSpotlightModel, cfgSpotlightTimeoutMs, cfgSpotlightUrl } from "./settings";
 import type { RankingClient } from "./types";
@@ -88,6 +88,13 @@ export function createSpotlightClient(settings: Settings, options: CreateSpotlig
 		storage,
 		...(storage && { probeLockPath: `${getAgentDbPath(settings.getAgentDir())}.spotlight-access` }),
 	});
+}
+
+/** Forgets a cached refusal of the session's account: the user asked for Spotlight by name and may have access since. */
+export function forgetSpotlightDenial(settings: Settings, authStorage: AuthStorage): void {
+	const auth = peekStencilAuth(authStorage);
+	if (auth.status !== "present" || !auth.token) return;
+	clearSpotlightDenial(cfgSpotlightUrl.get(settings), auth.token, settings.getStorage());
 }
 
 /** What is known, without the network, of whether Spotlight serves a session; see {@link spotlightSessionAccess}. */
