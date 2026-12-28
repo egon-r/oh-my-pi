@@ -16,6 +16,7 @@ import { getSeenDefaultsPath, isEnoent, isRecord, logger } from "@oh-my-pi/pi-ut
 import type { AnySetting, Setting } from "../config/registry";
 import type { Settings } from "../config/settings";
 import { cfgCompactionMethodOrder } from "../session/context-settings";
+import { cfgTaskPerCallModel } from "../task/settings";
 import { cfgSteeringTarget } from "./settings";
 
 /**
@@ -97,6 +98,9 @@ export const DEFAULT_CHANGES: readonly DefaultChange[] = [
 	}),
 	changed(cfgCompactionMethodOrder, ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"], {
 		unannounced: "Only swaps two fallback methods; whoever set an order chose it deliberately and keeps it.",
+	}),
+	changed(cfgTaskPerCallModel, "off", {
+		unannounced: "Fork default, already on in earlier fork releases; whoever set a value keeps it.",
 	}),
 ];
 
