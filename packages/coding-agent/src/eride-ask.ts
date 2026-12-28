@@ -4,10 +4,13 @@
  * eride exports `ERIDE_SOCKET` (its control socket) and `ERIDE_WINDOW` (this window's id) to every
  * window's child. When omp needs a decision (a form, a tool approval) it opens a connection, writes one
  * `window=<id> request <json>` line and keeps it open: eride writes `{"status":"active"}` lines while
- * the user edits, then one final reply, then closes. An answer closes omp's own prompt; anything else
- * (`withdrawn`, `error: …`, a hang-up) leaves omp's prompt the only way to answer. Hanging up withdraws
- * the request. See eride's docs/acp.md.
+ * the user edits, then one final reply, then closes. While eride holds the request omp draws one status
+ * line in place of its own prompt ({@link ErideHold}); an answer closes it, anything else (`withdrawn`,
+ * `error: …`, a hang-up) shows omp's prompt, the only way to answer then. Hanging up withdraws the request.
+ * The line sent says `exclusive`: eride must withdraw rather than sit on a request it would not show.
+ * See eride's docs/acp.md.
  */
+import { signal, untrack } from "@oh-my-pi/pi-tui";
 import { logger } from "@oh-my-pi/pi-utils";
 import { flattenLine } from "@oh-my-pi/pi-utils/format";
 import type {
@@ -36,6 +39,38 @@ import { spansText } from "./tools/html-form/parse";
 /** Whether this process runs in an eride window whose control socket is known. */
 export function isInEride(env: NodeJS.ProcessEnv = process.env): boolean {
 	return !!env.ERIDE_SOCKET && /^\d{1,3}$/.test(env.ERIDE_WINDOW ?? "");
+}
+
+/**
+ * Whether eride alone shows one request: omp's prompt stays behind a status line while {@link held}.
+ * {@link release} shows it — the user asked to answer here, or eride cannot answer — and is one-way.
+ */
+export class ErideHold {
+	readonly #held = signal(true);
+	/** When {@link release} ran (`Date.now()`): the prompt is on screen only since then. */
+	releasedAt?: number;
+	/** Run once on release: the mounted prompt takes the keys. */
+	onRelease?: () => void;
+
+	held(): boolean {
+		return this.#held();
+	}
+
+	/** False when already released. */
+	release(): boolean {
+		if (!untrack(this.#held)) return false;
+		this.releasedAt = Date.now();
+		this.#held.set(false);
+		this.onRelease?.();
+		return true;
+	}
+}
+
+/** Approvals eride holds, by tool call, for the dialog that is about to open. */
+const approvalHolds = new Map<string, ErideHold>();
+
+export function erideApprovalHold(toolCallId: string | undefined): ErideHold | undefined {
+	return toolCallId === undefined ? undefined : approvalHolds.get(toolCallId);
 }
 
 /** eride's line limit; a request past it is refused there, so it is not sent. */
@@ -423,6 +458,22 @@ export function approvalRequest(
 	};
 }
 
+/** The transcript's line for a form answered in eride. */
+export function erideFormRecord(
+	request: Pick<ErideFormRequest, "title">,
+	result: ExtensionFormDialogResult | ExtensionFormDismissal,
+): string {
+	const answer =
+		typeof result === "string"
+			? result === "decline"
+				? "declined"
+				: "cancelled"
+			: Object.entries(result.data)
+					.map(([name, value]) => `${name}: ${Array.isArray(value) ? value.join(", ") : value}`)
+					.join("; ");
+	return flattenLine(`eride: ${request.title} → ${answer}`);
+}
+
 // =============================================================================
 // Socket client
 // =============================================================================
@@ -468,7 +519,7 @@ function parseReply(line: string): ErideReply | "active" | undefined {
 export async function requestEride(call: ErideCall): Promise<ErideReply | undefined> {
 	const env = call.env ?? process.env;
 	if (!isInEride(env) || call.signal?.aborted) return undefined;
-	const line = `window=${env.ERIDE_WINDOW} request ${JSON.stringify(call.request)}\n`;
+	const line = `window=${env.ERIDE_WINDOW} request ${JSON.stringify({ ...call.request, exclusive: true })}\n`;
 	if (Buffer.byteLength(line) > LINE_MAX) {
 		logger.debug("eride request: over the line limit, not sent", { kind: call.request.kind });
 		return undefined;
@@ -552,28 +603,39 @@ export async function requestEride(call: ErideCall): Promise<ErideReply | undefi
 }
 
 /**
- * Relays tool approvals to eride through the extension approval API: an answer pressed there answers the
- * call (`ctx.resolveToolApproval`), which closes omp's own dialog; an answer in omp's dialog
- * (`tool_approval_resolved`) or an abort hangs up, which withdraws the request. Feedback written with the
- * answer reaches the model as steering. Installed for top-level interactive sessions only, like the
- * Warp bridge.
+ * Relays tool approvals to eride through the extension approval API: the call's TUI dialog stays behind its
+ * status line ({@link erideApprovalHold}), and an answer pressed in eride answers the call
+ * (`ctx.resolveToolApproval`), which closes the dialog; the transcript records it. An answer in omp's dialog
+ * (`tool_approval_resolved`) or an abort hangs up, which withdraws the request; any other end of the request
+ * shows the dialog. Feedback written with the answer reaches the model as steering. Installed for top-level
+ * interactive sessions only, like the Warp bridge.
  */
 export function createErideApprovalExtension(): ExtensionFactory {
 	return api => {
-		const pending = new Map<string, AbortController>();
+		const pending = new Map<string, { hangUp: AbortController; toolCallId: string }>();
 		api.on("tool_approval_requested", (event, ctx) => {
 			if (!event.answerable || !isInEride()) return;
 			const hangUp = new AbortController();
-			pending.set(event.approvalId, hangUp);
+			const hold = new ErideHold();
+			pending.set(event.approvalId, { hangUp, toolCallId: event.toolCallId });
+			approvalHolds.set(event.toolCallId, hold);
 			const session = api.getSessionName()?.trim();
 			const { request, answers } = approvalRequest(event, session ? `omp · ${session}` : "omp");
 			const signals = [event.signal, hangUp.signal].filter(signal => signal !== undefined);
-			void requestEride({ request, signal: AbortSignal.any(signals) }).then(reply => {
-				pending.delete(event.approvalId);
-				if (reply?.status !== "answered" || typeof reply.choice !== "string") return;
-				const answer = answers[reply.choice];
-				if (!answer || !ctx.resolveToolApproval(event.approvalId, answer)) return;
-				const feedback = reply.feedback?.trim();
+			const signal = AbortSignal.any(signals);
+			void requestEride({ request, signal }).then(reply => {
+				// Answered or aborted elsewhere: the dialog is closing.
+				if (signal.aborted) return;
+				const answered = reply?.status === "answered" ? reply : undefined;
+				const choice = answered?.choice;
+				const answer = choice === undefined ? undefined : answers[choice];
+				if (!answer || !ctx.resolveToolApproval(event.approvalId, answer)) {
+					hold.release();
+					return;
+				}
+				const label = request.choices.find(option => option.id === choice)!.label;
+				ctx.ui.notify(`eride: ${request.title} → ${label}`, "info");
+				const feedback = answered?.feedback?.trim();
 				if (!feedback) return;
 				const text = answer === "deny" ? `Denied: ${feedback}` : feedback;
 				api.sendUserMessage(text, { deliverAs: "steer" }).catch(error => {
@@ -582,8 +644,11 @@ export function createErideApprovalExtension(): ExtensionFactory {
 			});
 		});
 		api.on("tool_approval_resolved", event => {
-			pending.get(event.approvalId)?.abort();
+			const open = pending.get(event.approvalId);
+			if (!open) return;
 			pending.delete(event.approvalId);
+			approvalHolds.delete(open.toolCallId);
+			open.hangUp.abort();
 		});
 	};
 }

@@ -8228,6 +8228,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		return this.#extensionUiController.focusAsk();
 	}
 
+	answerAskHere(): boolean {
+		return this.#extensionUiController.answerAskHere();
+	}
+
 	cancelAsk(): boolean {
 		return this.#extensionUiController.cancelAsk();
 	}

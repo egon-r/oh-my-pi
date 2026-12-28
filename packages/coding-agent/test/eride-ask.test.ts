@@ -396,6 +396,7 @@ function sessionUi(sessionName = "Fix release"): ExtensionUiController {
 			size: () => ({ rows: 40 }),
 		},
 		statusLine: { setAwaitingAnswer() {} },
+		showStatus() {},
 		composer: { text: () => "", caret: () => "inline" },
 		dialogVim: () => ({}),
 		sessionManager: { getCwd: () => process.cwd(), getSessionName: () => sessionName },
@@ -572,6 +573,7 @@ describe("eride approval extension", () => {
 		const sent: { text: string; options: unknown }[] = [];
 		const answered = Promise.withResolvers<void>();
 		const ctx = {
+			ui: { notify: () => {} },
 			resolveToolApproval: (id: string, answer: unknown) => {
 				resolved.push({ id, answer });
 				answered.resolve();
@@ -741,7 +743,7 @@ describe("feedback after an eride approval", () => {
 				setSkillHidden: async () => {},
 			},
 			undefined,
-			{ approve: () => new Promise<never>(() => {}) } as unknown as ExtensionHostUIContext,
+			{ approve: () => new Promise<never>(() => {}), notify: () => {} } as unknown as ExtensionHostUIContext,
 			"tui",
 		);
 		await session.prompt("go");

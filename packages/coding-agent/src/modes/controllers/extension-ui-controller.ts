@@ -44,7 +44,15 @@ import type {
 	TerminalInputHandler,
 } from "../../extensibility/extensions";
 import { getSessionSlashCommands } from "../../extensibility/extensions/get-commands-handler";
-import { formRequest, formResult, isInEride, requestEride } from "../../eride-ask";
+import {
+	ErideHold,
+	erideApprovalHold,
+	erideFormRecord,
+	formRequest,
+	formResult,
+	isInEride,
+	requestEride,
+} from "../../eride-ask";
 import { extensionLinkClicksAvailable } from "../../extensibility/extensions/link-clicks";
 import type { ExtensionHostUIContext } from "../../extensibility/extensions/runner";
 import type { ExtensionUiHost } from "../../extensibility/extensions/render-types";
@@ -88,6 +96,7 @@ import { htmlFormKeyHints } from "../../ui/styles/forms/html-form";
 import { swipeDeckKeyHints } from "../../ui/styles/forms/swipe-deck";
 import { formatKeyHint, formatKeyHints } from "../../ui/keys/hints";
 import { type ApprovalChoice, ApprovalDialog } from "../../ui/overlays/panels/approval-dialog";
+import { ErideWait } from "../../ui/overlays/panels/eride-wait";
 import { AskDialog, AskDialogModel } from "../../ui/overlays/panels/ask-dialog";
 import { HookEditor, type HookEditorHandle, HookInput } from "../../ui/overlays/panels/hook-dialogs";
 import {
@@ -133,6 +142,8 @@ const ASK_SKIP_NOTICE = "Sending your message skips these questions";
 
 /** The local ask shown above the composer (`#mountAsk`). */
 interface MountedAsk {
+	/** Set while eride may hold the ask behind its status line. */
+	hold?: ErideHold;
 	readonly node: UiNode;
 	/** Settles the ask unanswered, as its Cancel does (the composer's Esc with no turn to interrupt). */
 	cancel(): void;
@@ -209,6 +220,8 @@ export class ExtensionUiController {
 	#dialogActive = false;
 	#dialogQueue: Array<() => void> = [];
 	readonly #ask = signal<MountedAsk | undefined>(undefined);
+	/** The mounted approval dialog's hold, while eride may hold it. */
+	#approvalHold: ErideHold | undefined;
 	/**
 	 * The steering messages that last denied an approval. Steering waits for the tool batch to
 	 * end, so while any of them is still pending, later approvals of that batch (an exclusive call
@@ -687,50 +700,62 @@ export class ExtensionUiController {
 					this.ctx.retireHeldAside?.();
 					// Right over the composer, which stays and takes the typing the dialog hands it.
 					const slot = this.ctx.shell.dock.slot("approval");
+					const hold = erideApprovalHold(dialogOptions?.toolCallId);
 					let node: UiNode | undefined;
-					slot.set(
-						() =>
-							(node = singleNode(
-								ApprovalDialog({
-									prompt: prompt.compact,
-									onApprove: answer,
-									onDeny: () => settle("Deny"),
-									options: {
-										fullPrompt: prompt.full,
-										shellCommand: prompt.shellCommand,
-										strictKeys: cfgToolsApprovalKeys.get(this.ctx.settings) === "strict",
-										timeout: dialogOptions?.timeout,
-										onTimeout: dialogOptions?.onTimeout,
-										onTimeoutStart: dialogOptions?.onTimeoutStart,
-										onTimeoutReset: dialogOptions?.onTimeoutReset,
-										...(sessionLabel ? { session: { label: sessionLabel } } : {}),
-										...(grants.length > 0 ? { grants } : {}),
-										draft: {
-											hasDraft: () => composer.text().length > 0 || composer.pendingImages.length > 0,
-											handleInput: key => {
-												if (this.ctx.keybindings.matches(key, "app.clear")) composer.clearDraft();
-												else if (this.ctx.keybindings.matches(key, "app.clipboard.pasteImage"))
-													void this.ctx.handleImagePaste();
-												else if (!composer.handleDraftKey(key))
-													widgetFor(field)?.key?.(field, key, fieldContext());
-											},
-											handlePaste: paste => {
-												if (!bubblePaste(path, paste))
-													widgetFor(field)?.paste?.(field, paste, fieldContext());
-											},
+					slot.set(() => {
+						node = singleNode(
+							ApprovalDialog({
+								prompt: prompt.compact,
+								onApprove: answer,
+								onDeny: () => settle("Deny"),
+								options: {
+									fullPrompt: prompt.full,
+									shellCommand: prompt.shellCommand,
+									strictKeys: cfgToolsApprovalKeys.get(this.ctx.settings) === "strict",
+									...(hold ? { shownAt: () => hold.releasedAt } : {}),
+									timeout: dialogOptions?.timeout,
+									onTimeout: dialogOptions?.onTimeout,
+									onTimeoutStart: dialogOptions?.onTimeoutStart,
+									onTimeoutReset: dialogOptions?.onTimeoutReset,
+									...(sessionLabel ? { session: { label: sessionLabel } } : {}),
+									...(grants.length > 0 ? { grants } : {}),
+									draft: {
+										hasDraft: () => composer.text().length > 0 || composer.pendingImages.length > 0,
+										handleInput: key => {
+											if (this.ctx.keybindings.matches(key, "app.clear")) composer.clearDraft();
+											else if (this.ctx.keybindings.matches(key, "app.clipboard.pasteImage"))
+												void this.ctx.handleImagePaste();
+											else if (!composer.handleDraftKey(key))
+												widgetFor(field)?.key?.(field, key, fieldContext());
+										},
+										handlePaste: paste => {
+											if (!bubblePaste(path, paste)) widgetFor(field)?.paste?.(field, paste, fieldContext());
 										},
 									},
-								}),
-							)),
-					);
+								},
+							}),
+						);
+						return hold ? ErideWait({ hold, dialog: node }) : node;
+					});
 					// The dialog holds focus, so the draft's terminal caret follows the dialog's focus.
-					const releaseCaretFocus = node ? composer.lendCaretFocus(node) : () => {};
-					if (node) this.ctx.shell.focus(node);
+					let releaseCaretFocus = () => {};
+					let releaseComposerOwner = () => {};
+					const takeKeys = (): void => {
+						if (!node) return;
+						releaseCaretFocus = composer.lendCaretFocus(node);
+						this.ctx.shell.focus(node);
+						releaseComposerOwner = this.#claimComposerOwner(node, () => true);
+					};
+					// Held for eride, the composer keeps the keys until the dialog shows.
+					this.#approvalHold = hold;
+					if (hold?.held()) hold.onRelease = takeKeys;
+					else takeKeys();
 					// Its submissions steer this (main) session, even from a focused agent's view.
 					this.ctx.approvalOwnsComposer = true;
-					const releaseComposerOwner = node ? this.#claimComposerOwner(node, () => true) : () => {};
 					return () => {
 						this.ctx.approvalOwnsComposer = false;
+						if (hold) hold.onRelease = undefined;
+						this.#approvalHold = undefined;
 						releaseCaretFocus();
 						releaseComposerOwner();
 						slot.clear();
@@ -793,23 +818,26 @@ export class ExtensionUiController {
 				(host, signal) => this.#runGuestForm(host, form, signal),
 			);
 		}
-		// In an eride window the same form goes to eride: the first answer wins there or here (the TUI,
-		// a collab guest). An eride answer closes the local dialog without reporting it abandoned; anything
-		// else from eride (withdrawn, an error) leaves the local form the only way to answer.
+		// In an eride window the same form goes to eride, and the local one stays behind a status line: the
+		// first answer wins there or here (the TUI, a collab guest). An eride answer closes the local dialog
+		// without reporting it abandoned; anything else from eride (withdrawn, an error) shows it.
+		const hold = new ErideHold();
 		const hangUp = new AbortController();
 		const localAbort = new AbortController();
 		let erideWon = false;
 		let touch: (() => void) | undefined;
 		const session = this.ctx.sessionManager.getSessionName()?.trim();
-		const fromEride = requestEride({
-			request: formRequest(form, {
-				who: session ? `omp · ${session}` : "omp",
-				decline: declinable,
-				timeout_ms: dialogOptions?.timeout,
-			}),
-			signal: linkedSignal(dialogOptions?.signal, hangUp),
-			onActive: () => touch?.(),
-		}).then(reply => formResult(form, reply));
+		const request = formRequest(form, {
+			who: session ? `omp · ${session}` : "omp",
+			decline: declinable,
+			timeout_ms: dialogOptions?.timeout,
+		});
+		const signal = linkedSignal(dialogOptions?.signal, hangUp);
+		const fromEride = requestEride({ request, signal, onActive: () => touch?.() }).then(reply => {
+			const result = formResult(form, reply);
+			if (result === undefined && !signal.aborted) hold.release();
+			return result;
+		});
 		const options: ExtensionUIDialogOptions = {
 			...dialogOptions,
 			onAbandon: given => {
@@ -820,7 +848,7 @@ export class ExtensionUiController {
 			signal: AbortSignal | undefined,
 		): Promise<ExtensionFormDialogResult | ExtensionFormDismissal | undefined> => {
 			const linked = signal ? AbortSignal.any([signal, localAbort.signal]) : localAbort.signal;
-			return this.#showForm(form, linked, options, declinable, restart => void (touch = restart));
+			return this.#showForm(form, linked, options, declinable, restart => void (touch = restart), hold);
 		};
 		const local = this.#raceGuest<ExtensionFormDialogResult | ExtensionFormDismissal>(
 			dialogOptions?.signal,
@@ -836,6 +864,8 @@ export class ExtensionUiController {
 			if (first.value === undefined) return await local;
 			erideWon = true;
 			localAbort.abort();
+			// The `ask` tool's result shows its own answers; a declinable form (an MCP elicitation) has no record.
+			if (declinable) this.showHookNotify(erideFormRecord(request, first.value), "info");
 			return first.value;
 		} finally {
 			hangUp.abort();
@@ -849,10 +879,11 @@ export class ExtensionUiController {
 		dialogOptions: ExtensionUIDialogOptions | undefined,
 		declinable: boolean,
 		onModel?: (restart: () => void) => void,
+		hold?: ErideHold,
 	): Promise<ExtensionFormDialogResult | ExtensionFormDismissal | undefined> {
 		return form.cards.length > 0
-			? this.#showLocalSwipeDeck(form, signal, dialogOptions, onModel)
-			: this.#showLocalFormDialog(form, signal, dialogOptions, declinable, onModel);
+			? this.#showLocalSwipeDeck(form, signal, dialogOptions, onModel, hold)
+			: this.#showLocalFormDialog(form, signal, dialogOptions, declinable, onModel, hold);
 	}
 
 	/**
@@ -919,9 +950,19 @@ export class ExtensionUiController {
 	/** Gives the keys to the ask waiting above the composer; false when none waits. */
 	focusAsk(): boolean {
 		const ask = this.#ask.peek();
-		if (!ask) return false;
+		if (!ask || ask.hold?.held()) return false;
 		this.ctx.shell.focus(ask.node);
 		ask.setFocused?.(true);
+		return true;
+	}
+
+	/** Shows the prompt eride holds and gives it the keys; false when none is held. */
+	answerAskHere(): boolean {
+		const approval = this.#approvalHold;
+		if (approval?.release()) return true;
+		const ask = this.#ask.peek();
+		if (!ask?.hold?.release()) return false;
+		this.focusAsk();
 		return true;
 	}
 
@@ -986,18 +1027,29 @@ export class ExtensionUiController {
 		cancel: () => void,
 		setFocused?: (focused: boolean) => void,
 		keyHints?: () => string,
+		hold?: ErideHold,
 	): () => void {
 		this.ctx.closeLinkBrowser();
 		this.ctx.retireHeldAside?.();
 		const slot = this.ctx.shell.dock.slot("ask");
 		let node: UiNode | undefined;
-		slot.set(() => (node = singleNode(view())));
-		const ask: MountedAsk = { node: node!, cancel, setFocused, keyHints };
+		slot.set(() => {
+			node = singleNode(view());
+			return hold ? ErideWait({ hold, dialog: node, notice: () => this.#skipNotice() }) : node;
+		});
+		const ask: MountedAsk = { node: node!, cancel, setFocused, keyHints, hold };
 		this.#ask.set(ask);
 		this.ctx.statusLine.setAwaitingAnswer(true);
-		if (this.ctx.composer.text().trim()) setFocused?.(false);
-		else this.focusAsk();
+		const takeKeys = (): void => {
+			if (this.ctx.composer.text().trim()) setFocused?.(false);
+			else this.focusAsk();
+		};
+		if (hold?.held()) {
+			setFocused?.(false);
+			hold.onRelease = takeKeys;
+		} else takeKeys();
 		return () => {
+			if (hold) hold.onRelease = undefined;
 			if (this.#ask.peek() === ask) this.#ask.set(undefined);
 			slot.clear();
 			this.ctx.statusLine.setAwaitingAnswer(this.#ask.peek() !== undefined);
@@ -1025,6 +1077,7 @@ export class ExtensionUiController {
 		dialogOptions: ExtensionUIDialogOptions = {},
 		declinable: boolean,
 		onModel?: (restart: () => void) => void,
+		hold?: ErideHold,
 	): Promise<ExtensionFormDialogResult | ExtensionFormDismissal | undefined> {
 		const first = form.fields.find(field => field.name);
 		const prompt = {
@@ -1078,6 +1131,7 @@ export class ExtensionUiController {
 				() => settle(undefined),
 				focused => model.focused.set(focused),
 				() => htmlFormKeyHints(model),
+				hold,
 			);
 			// Option notes and free-text answers (a text field, a choice's Other) take pasted images while open.
 			const askNode = this.#ask.peek()?.node;
@@ -1119,6 +1173,7 @@ export class ExtensionUiController {
 		signal: AbortSignal | undefined,
 		dialogOptions: ExtensionUIDialogOptions = {},
 		onModel?: (restart: () => void) => void,
+		hold?: ErideHold,
 	): Promise<ExtensionFormDialogResult | undefined> {
 		const prompt = {
 			kind: "question",
@@ -1155,6 +1210,7 @@ export class ExtensionUiController {
 				() => settle(undefined),
 				focused => model.focused.set(focused),
 				() => swipeDeckKeyHints(model),
+				hold,
 			);
 			return () => {
 				// Closed by its signal (a message sent instead, the turn aborted): the cards swiped so far go along.
