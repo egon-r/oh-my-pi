@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `commit()` now prints and returns what the repository's post-commit hook printed (`hookOutput`), also when the hook fails.
+
 
 
 ### Changed

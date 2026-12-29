@@ -92,7 +92,15 @@ describe("commit draft output in eval", () => {
 			const remaining = { id: expect.any(String), head: sha, scope: ["Main"] };
 			const values: unknown = JSON.parse(await run(inspect));
 			expect(values).toEqual({
-				receipt: { sha, parent: null, subject: "feat: add note", paths: ["note.txt"], indexNotes: [], remaining },
+				receipt: {
+					sha,
+					parent: null,
+					subject: "feat: add note",
+					paths: ["note.txt"],
+					indexNotes: [],
+					hookOutput: "",
+					remaining,
+				},
 				details: remaining,
 			});
 

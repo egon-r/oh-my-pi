@@ -307,13 +307,16 @@ pub struct VcsCommitHookSession {
 	pub tool_call_id: String,
 }
 
-/// Published private-index commit and any shared-index entries left staged.
+/// Published private-index commit, any shared-index entries left staged, and
+/// what the `post-commit` hook printed.
 #[napi(object)]
 pub struct VcsReconciledCommit {
 	/// Published commit's object ID.
 	pub sha:         String,
 	/// Staged changes left in the shared index or publication warnings.
 	pub index_notes: Vec<String>,
+	/// `post-commit` hook stdout and stderr; empty when silent or absent.
+	pub hook_output: String,
 }
 /// Patch application options.
 #[napi(object)]
@@ -1499,8 +1502,9 @@ impl VcsGitRepo {
 	) -> Promise<VcsReconciledCommit> {
 		let options = options.into();
 		blocking("vcs.commitReconciled", self.inner.clone(), signal, move |r| {
-			let (sha, index_notes) = r.commit_reconciled(&message, &options, &selection)?;
-			Ok(VcsReconciledCommit { sha, index_notes })
+			let (sha, index_notes, hook_output) =
+				r.commit_reconciled(&message, &options, &selection)?;
+			Ok(VcsReconciledCommit { sha, index_notes, hook_output })
 		})
 	}
 

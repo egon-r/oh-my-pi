@@ -243,6 +243,43 @@ describe("selective commit flow", () => {
 		});
 	});
 
+	it.each([
+		{
+			hook: "a succeeding post-commit hook",
+			lines: ["echo to-stdout", "echo to-stderr >&2"],
+			printed: "post-commit hook:\nto-stdout\nto-stderr\n",
+		},
+		{
+			hook: "a failing post-commit hook",
+			lines: ["echo to-stdout", "echo to-stderr >&2", "exit 3"],
+			printed: "post-commit hook:\nto-stdout\nto-stderr\n",
+		},
+		{ hook: "a silent post-commit hook", lines: ["exit 0"], printed: "" },
+	])("commits and prints what $hook said, with and without a selection", async ({ lines, printed }) => {
+		const repo = await emptyRepo();
+		await repo.seed({ "notes.md": "old\n" });
+		await installHook(repo.root, "post-commit", lines);
+		await repo.edit({ "notes.md": "new\n" });
+		const session = preludeSession(repo);
+		const commit = createCommitPrelude(session);
+		const call = (parameters: object) => commit.invoke(parameters, { session, toolCallId: "test" });
+
+		for (const request of [{ subject: "change" }, { subject: "empty", allowEmpty: true }]) {
+			const { id } = type({ id: "string" }).assert((await call({ action: "draft" })).details);
+			const result = await call({ action: "commit", draft: id, ...request });
+
+			const text = result.content.map(block => (block.type === "text" ? block.text : "")).join("");
+			// Everything between the path list and the leftover draft.
+			expect(text.slice(text.indexOf(" path(s): "), text.indexOf("Remaining:")).replace(/^.*\n/, "")).toBe(
+				`${printed}\n`,
+			);
+			expect(result.details).toMatchObject({
+				receipt: { sha: await repo.head(), hookOutput: printed.replace("post-commit hook:\n", "") },
+			});
+		}
+		expect(await repo.git("log", "--format=%s", "-3")).toBe("empty\nchange\nseed\n");
+	});
+
 	it("drafts and commits a new file of a million lines", async () => {
 		const repo = await emptyRepo();
 		await repo.seed({ "README.md": "seed\n" });

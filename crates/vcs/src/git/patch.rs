@@ -2598,7 +2598,7 @@ mod tests {
 					..Default::default()
 				})
 				.expect("apply selection");
-			let (_, notes) = repository
+			let (_, notes, _) = repository
 				.commit_reconciled(
 					"selective commit",
 					&crate::CommitOptions {
@@ -2679,7 +2679,7 @@ mod tests {
 			no_verify: true,
 			..Default::default()
 		};
-		let (sha, notes) = repository
+		let (sha, notes, _) = repository
 			.commit_reconciled("selective commit", &options, selection)
 			.expect("commit on reftable");
 		assert!(notes.is_empty(), "{notes:?}");
