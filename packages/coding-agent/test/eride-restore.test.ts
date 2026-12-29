@@ -244,6 +244,19 @@ describe("OSC 7771 eride stats encoder", () => {
 		expect(formatErideStatsClear()).toBe(`${STATS_PREFIX}${ST}`);
 	});
 
+	it("frames waiting and stopped after ctx_max only when given", () => {
+		const base = { tps: 0, ctx: 1000, ctxMax: 200000 };
+		const keys = (stats: ErideStats) => {
+			const seq = formatErideStatsReport(stats)!;
+			const payload = seq.slice(STATS_PREFIX.length, -ST.length);
+			return JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as Record<string, unknown>;
+		};
+		expect(keys({ busy: false, ...base })).toEqual({ busy: false, tps: 0, ctx: 1000, ctx_max: 200000 });
+		expect(keys({ busy: false, ...base, waiting: true })).toEqual({ busy: false, tps: 0, ctx: 1000, ctx_max: 200000, waiting: true });
+		expect(keys({ busy: false, ...base, stopped: true })).toEqual({ busy: false, tps: 0, ctx: 1000, ctx_max: 200000, stopped: true });
+		expect(formatErideStatsReport({ busy: false, ...base, waiting: "yes" as unknown as boolean })).toBeUndefined();
+	});
+
 	it("rejects numbers eride would have to refuse", () => {
 		// Negative and non-finite numbers are ignored by eride's strict parser.
 		expect(formatErideStatsReport({ busy: true, tps: -1, ctx: 1, ctxMax: 1 })).toBeUndefined();
@@ -338,6 +351,41 @@ describe("OSC 7771 eride stats reporting lifecycle", () => {
 		clock.mockReturnValue(1_000_000 + 3000);
 		reportErideStats({ busy: false, tps: 0, ctx: 1000, ctxMax: 200000 });
 		expect(statsWrites()).toHaveLength(2);
+	});
+
+	it("reports a wait's end once: busy false with waiting true, then waiting false, then nothing", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start();
+		const idle = { tps: 0, ctx: 1000, ctxMax: 200000 };
+		reportErideStats({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000, waiting: false });
+		// The turn ends while jobs run: busy false, waiting true, written once.
+		clock.mockReturnValue(1_000_000 + 1000);
+		reportErideStats({ busy: false, ...idle, waiting: true });
+		reportErideStats({ busy: false, ...idle, waiting: true });
+		// The jobs finish without a new turn: the ticker's next report carries waiting false.
+		clock.mockReturnValue(1_000_000 + 2000);
+		reportErideStats({ busy: false, ...idle, waiting: false });
+		clock.mockReturnValue(1_000_000 + 3000);
+		reportErideStats({ busy: false, ...idle, waiting: false });
+		expect(statsWrites()).toEqual([
+			statsSeq({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000, waiting: false }),
+			statsSeq({ busy: false, ...idle, waiting: true }),
+			statsSeq({ busy: false, ...idle, waiting: false }),
+		]);
+	});
+
+	it("carries the user's cancel as stopped until a new stream", () => {
+		process.env[ERIDE_RESTORE_ENV] = "1";
+		start();
+		const idle = { tps: 0, ctx: 1000, ctxMax: 200000 };
+		reportErideStats({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000, stopped: false });
+		reportErideStats({ busy: false, ...idle, stopped: true });
+		reportErideStats({ busy: true, tps: 10, ctx: 1000, ctxMax: 200000, stopped: false });
+		expect(statsWrites()).toEqual([
+			statsSeq({ busy: true, tps: 50, ctx: 1000, ctxMax: 200000, stopped: false }),
+			statsSeq({ busy: false, ...idle, stopped: true }),
+			statsSeq({ busy: true, tps: 10, ctx: 1000, ctxMax: 200000, stopped: false }),
+		]);
 	});
 
 	it("starts a new stream at once after the idle edge", () => {

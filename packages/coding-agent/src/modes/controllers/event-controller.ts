@@ -1871,6 +1871,8 @@ export class EventController {
 
 	/** Main's busy flag as the last stats report saw it; the 1 Hz ticker re-reads subagents against it. */
 	#statsMainBusy = false;
+	/** Main's last turn ended by the user's cancel, until the next turn starts (eride's `stopped`). */
+	#statsStopped = false;
 	#statsTicker: ReturnType<typeof setInterval> | undefined;
 
 	/**
@@ -1909,21 +1911,42 @@ export class EventController {
 			busy,
 			tps: (mainRate ?? 0) + sub.tps,
 			ctx: usage?.tokens ?? 0,
-			ctxMax: usage?.contextWindow ?? session.model?.contextWindow ?? 0,
-		});
-		if (busy && !this.#statsTicker) {
+		ctxMax: usage?.contextWindow ?? session.model?.contextWindow ?? 0,
+		waiting: busy ? false : this.#erideWaiting(),
+		stopped: this.#statsStopped,
+	});
+	// The ticker also runs through a wait: it is what reports the wait's end without a turn.
+		if ((busy || this.#erideWaiting()) && !this.#statsTicker) {
 			this.#statsTicker = setInterval(() => this.#reportErideStats(this.#statsMainBusy), 1000);
 			this.#statsTicker.unref?.();
-		} else if (!busy && this.#statsTicker) {
+		} else if (!busy && !this.#erideWaiting() && this.#statsTicker) {
 			clearInterval(this.#statsTicker);
 			this.#statsTicker = undefined;
 		}
 	}
 
+	/**
+	 * Whether the session goes on by itself while nothing streams: its run is parked on its
+	 * jobs or child agents (`isAwaitingAsyncWork`), a continuation or scheduled wake is
+	 * pending (`hasPendingWake`), or a child agent has one. A server the session started is
+	 * no wake source, so it does not count.
+	 */
+	#erideWaiting(): boolean {
+		const session = this.ctx.session;
+		if (this.isAwaitingAsyncWork() || session.hasPendingWake) return true;
+		for (const ref of AgentRegistry.global().list()) {
+			if (ref.kind !== "main" && ref.session?.hasPendingWake) return true;
+		}
+		return false;
+	}
+
 	async #handleAgentStart(_event: Extract<AgentSessionEvent, { type: "agent_start" }>): Promise<void> {
 		// A loop started before the interrupt landed; that abort ends this loop
 		// as a plain user interrupt. Only main's run waits on outside work.
-		if (this.ctx.viewSession === this.ctx.session) this.#stoppedWaiting = false;
+		if (this.ctx.viewSession === this.ctx.session) {
+			this.#stoppedWaiting = false;
+			this.#statsStopped = false;
+		}
 		// A run with no user prompt in it (synthetic-only: `/goal` kickoff,
 		// approved-plan execution) must not measure prompt→yield from an unrelated
 		// earlier prompt. Normal user turns reseed via message_start before
@@ -3482,10 +3505,15 @@ export class EventController {
 	async #finishAgentEnd(
 		event: Extract<AgentSessionEvent, { type: "agent_end" }>,
 		options?: { interrupted?: boolean; focusedWorkerEnd?: boolean },
-	): Promise<void> {
+		): Promise<void> {
 		this.#waitPhase = undefined;
 		this.#syncTerminalProgress();
 		this.ctx.statusLine.markActivityEnd();
+		{
+			const last = event.messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+			if (this.ctx.viewSession === this.ctx.session)
+				this.#statsStopped = options?.interrupted === true || (last?.stopReason === "aborted" && isUserInterruptAbort(last));
+		}
 		this.#lastAgentEndAt = Date.now();
 		this.#streamingReveal.stop();
 		this.#toolArgsReveal.flushAll();

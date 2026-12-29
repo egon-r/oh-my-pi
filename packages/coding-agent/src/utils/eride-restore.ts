@@ -90,20 +90,34 @@ export interface ErideStats {
 	ctx: number;
 	/** The model's context window (0: unknown — eride then shows no percent). */
 	ctxMax: number;
+	/**
+	 * True while nothing streams but something of the session's own will continue it without a
+	 * message: a background job, a child agent, a scheduled wake. A server it merely started
+	 * does not count. Absent: unknown (an older reporter).
+	 */
+	waiting?: boolean;
+	/** True when the user's cancel ended the last turn. Absent: unknown. */
+	stopped?: boolean;
 }
 
 /**
  * Frame a stats report: standard padded base64 of `{"busy":…,"tps":…,"ctx":…,"ctx_max":…}`
- * between `ESC ] 7771 ; stats ;` and ST (eride matches the field names exactly). Returns
- * `undefined` for non-finite/negative numbers — a payload eride would reject must never be
- * emitted. The stats JSON is a few dozen bytes; the cap check mirrors the restore record's.
+ * (then `waiting` and `stopped` when given) between `ESC ] 7771 ; stats ;` and ST (eride
+ * matches the field names exactly). Returns `undefined` for non-finite/negative numbers — a
+ * payload eride would reject must never be emitted. The stats JSON is a few dozen bytes; the
+ * cap check mirrors the restore record's.
  */
 export function formatErideStatsReport(stats: ErideStats): string | undefined {
-	const { busy, tps, ctx, ctxMax } = stats;
+	const { busy, tps, ctx, ctxMax, waiting, stopped } = stats;
 	if (typeof busy !== "boolean") return undefined;
+	if ((waiting !== undefined && typeof waiting !== "boolean") || (stopped !== undefined && typeof stopped !== "boolean"))
+		return undefined;
 	// eride ignores non-finite, negative or absurd numbers; never frame one.
 	if (![tps, ctx, ctxMax].every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) return undefined;
-	const payload = Buffer.from(JSON.stringify({ busy, tps, ctx, ctx_max: ctxMax }), "utf8").toString("base64");
+	const payload = Buffer.from(
+		JSON.stringify({ busy, tps, ctx, ctx_max: ctxMax, ...(waiting !== undefined && { waiting }), ...(stopped !== undefined && { stopped }) }),
+		"utf8",
+	).toString("base64");
 	const seq = `${OSC_7771_STATS}${payload}${ST}`;
 	if (Buffer.byteLength(seq, "utf8") > MAX_SEQUENCE_BYTES) return undefined;
 	return seq;
@@ -127,6 +141,8 @@ const runtime: {
 	statsAt: number | undefined;
 	/** Busy state of the last stats sequence written; the idle edge emits once. */
 	statsBusy: boolean;
+	/** Waiting state of the last stats sequence written; its end emits once more. */
+	statsWaiting: boolean;
 	/** True once any stats sequence was written (the exit clear follows it). */
 	statsEmitted: boolean;
 } = {
@@ -136,6 +152,7 @@ const runtime: {
 	disposed: false,
 	statsAt: undefined,
 	statsBusy: false,
+	statsWaiting: false,
 	statsEmitted: false,
 };
 
@@ -150,6 +167,7 @@ export function initErideRestore(source: ProgramResumeSource): void {
 	runtime.reportedKey = undefined;
 	runtime.statsAt = undefined;
 	runtime.statsBusy = false;
+	runtime.statsWaiting = false;
 	runtime.statsEmitted = false;
 	reportErideRestore();
 }
@@ -188,15 +206,17 @@ export function reportErideRestore(): void {
  * Report the running turn's stats via OSC 7771 for eride's tab bar (`bar.omp_stats`). Same
  * gate as the restore report (`ERIDE_RESTORE=1`, interactive TTY, initialized session). While
  * `busy` it emits at most once per second; the transition to idle emits once (`busy:false`,
- * `tps:0`, whatever `tps` the caller passed) and idle calls after it emit nothing.
+ * `tps:0`, whatever `tps` the caller passed) and idle calls after it emit nothing, but a
+ * session left waiting (`waiting`) reports once more when the wait ends without a new turn.
  */
 export function reportErideStats(stats: ErideStats): void {
 	if (runtime.disposed || !runtime.source || !erideRestoreEnabled()) return;
 	if (!process.stdout.isTTY || isTerminalHeadless()) return;
 	if (!stats.busy) {
-		if (!runtime.statsBusy) return;
+		if (!runtime.statsBusy && !(runtime.statsWaiting && stats.waiting === false)) return;
 		writeErideStats({ ...stats, tps: 0 });
 		runtime.statsBusy = false;
+		runtime.statsWaiting = stats.waiting === true;
 		return;
 	}
 	const now = Date.now();
@@ -235,6 +255,7 @@ export function clearErideRestore(): void {
 		runtime.reportedKey = undefined;
 		runtime.statsAt = undefined;
 		runtime.statsBusy = false;
+		runtime.statsWaiting = false;
 		runtime.statsEmitted = false;
 		runtime.disposed = true;
 		runtime.source = undefined;
@@ -258,5 +279,6 @@ export function resetErideRestoreForTests(): void {
 	runtime.disposed = false;
 	runtime.statsAt = undefined;
 	runtime.statsBusy = false;
+	runtime.statsWaiting = false;
 	runtime.statsEmitted = false;
 }
