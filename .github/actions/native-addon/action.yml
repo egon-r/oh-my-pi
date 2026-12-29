@@ -39,6 +39,12 @@ runs:
         run: |
            set -euo pipefail
            if [ "$(ulimit -Sn)" != unlimited ] && [ "$(ulimit -Sn)" -lt 65536 ]; then ulimit -Sn 65536 || true; fi
-           bun scripts/bazel-natives.ts "$TARGET" --dest packages/natives/native -- \
+           bazelisk build \
              --disk_cache="$HOME/.cache/omp-bazel/disk" \
-             --repository_cache="$HOME/.cache/omp-bazel/repository"
+             --repository_cache="$HOME/.cache/omp-bazel/repository" \
+             "//:natives-$TARGET"
+           # Install as upstream's release does (--source): it stamps the version. A direct build
+           # through this script would also demand no libm dependency, which the published addon has.
+           mkdir -p "$RUNNER_TEMP/natives/natives-$TARGET"
+           cp -L bazel-bin/natives-"$TARGET"/*.node "$RUNNER_TEMP/natives/natives-$TARGET/"
+           bun scripts/bazel-natives.ts "$TARGET" --source "$RUNNER_TEMP/natives" --dest packages/natives/native
