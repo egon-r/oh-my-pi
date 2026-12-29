@@ -3,15 +3,15 @@
  * Downstream release build for the native host: macOS arm64 release archives
  * and Linux x64 local builds. Requires the Bun in .bun-version, installed workspace
  * dependencies (bun install --frozen-lockfile --ignore-scripts), Xcode command
- * line tools on macOS (codesign, tar), and HTTPS access to registry.npmjs.org
- * when the matching native addon is not already provisioned. No Rust toolchain
- * needed. macOS outputs dist/omp-macos-arm64.tar.gz (bin/omp, LICENSE) and
+ * line tools on macOS (codesign, tar), and a native addon built from this tree in
+ * packages/natives/native; without one it is built here with the Rust toolchain
+ * (`bun run build:native`). macOS outputs dist/omp-macos-arm64.tar.gz (bin/omp, LICENSE) and
  * dist/SHA256SUMS; Linux outputs the unsigned dist/omp-linux-x64 executable
  * and dist/SHA256SUMS for local installation (no release archive, no publish).
  * Source metadata/native versions are never bumped; all overrides are
  * build-local.
  */
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -24,19 +24,17 @@ const root = path.resolve(import.meta.dir, "..");
 interface DownstreamHost {
 	platform: "darwin" | "linux";
 	arch: "arm64" | "x64";
-	addonNames: string[];
-	nativePackage: string;
+	addonName: string;
 	target: Bun.Build.CompileTarget;
 }
 
-/** Host platforms whose upstream native leaf package this script reuses. */
+/** Host platforms the fork ships. */
 function downstreamHost(): DownstreamHost | null {
 	if (process.platform === "darwin" && process.arch === "arm64") {
 		return {
 			platform: "darwin",
 			arch: "arm64",
-			addonNames: ["pi_natives.darwin-arm64.node"],
-			nativePackage: "@oh-my-pi/pi-natives-darwin-arm64",
+			addonName: "pi_natives.darwin-arm64.node",
 			target: "bun-darwin-arm64",
 		};
 	}
@@ -44,8 +42,7 @@ function downstreamHost(): DownstreamHost | null {
 		return {
 			platform: "linux",
 			arch: "x64",
-			addonNames: ["pi_natives.linux-x64.node"],
-			nativePackage: "@oh-my-pi/pi-natives-linux-x64",
+			addonName: "pi_natives.linux-x64.node",
 			target: "bun-linux-x64",
 		};
 	}
@@ -57,80 +54,25 @@ async function run(command: string[], cwd = root): Promise<void> {
 	if ((await proc.exited) !== 0) throw new Error(`Command failed: ${command.join(" ")}`);
 }
 
-async function fetchChecked(url: string): Promise<Response> {
-	const response = await fetch(url);
-	if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);
-	return response;
-}
-
-async function provisionNative(host: DownstreamHost, version: string, temporary: string): Promise<void> {
-	const addonPaths = host.addonNames.map(name => path.join(root, "packages/natives/native", name));
-	const missing: string[] = [];
-	for (const [index, addonPath] of addonPaths.entries()) {
-		let existing: Buffer | undefined;
-		try {
-			existing = await fs.readFile(addonPath);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-		if (!existing) {
-			missing.push(host.addonNames[index]);
-			continue;
-		}
-		if (!containsVersionStamp(existing, version) && !containsLegacyVersionSentinel(existing, version)) {
-			throw new Error(
-				`Existing ${addonPath} does not match upstream ${version}; provision the matching addon first`,
-			);
-		}
-	}
-	if (missing.length === 0) return;
-	const packageName = host.nativePackage;
-	const manifest = (await (
-		await fetchChecked(`https://registry.npmjs.org/${encodeURIComponent(packageName)}/${version}`)
-	).json()) as {
-		name: string;
-		version: string;
-		dist: { tarball: string; integrity: string };
-	};
-	if (manifest.name !== packageName || manifest.version !== version)
-		throw new Error("Unexpected native registry manifest");
-	const tarballUrl = new URL(manifest.dist.tarball);
-	if (tarballUrl.protocol !== "https:" || tarballUrl.hostname !== "registry.npmjs.org")
-		throw new Error("Unexpected native tarball origin");
-	const integrity = manifest.dist.integrity?.split(/\s+/).find(value => value.startsWith("sha512-"));
-	if (!integrity) throw new Error("Native registry manifest lacks SHA-512 integrity");
-	const bytes = Buffer.from(await (await fetchChecked(tarballUrl.href)).arrayBuffer());
-	const expected = Buffer.from(integrity.slice("sha512-".length), "base64");
-	const actual = createHash("sha512").update(bytes).digest();
-	if (expected.length !== actual.length || !timingSafeEqual(expected, actual))
-		throw new Error("Native tarball integrity mismatch");
-	const tarball = path.join(temporary, "native.tgz");
-	await fs.writeFile(tarball, bytes);
-	for (const addonName of missing) {
-		await run(["tar", "-xzf", tarball, "-C", temporary, `package/${addonName}`]);
-		const addon = await fs.readFile(path.join(temporary, "package", addonName));
-		if (!containsVersionStamp(addon, version) && !containsLegacyVersionSentinel(addon, version)) {
-			throw new Error("Downloaded native addon lacks matching upstream version stamp");
-		}
-		// Keep this validated, ignored dependency for subsequent source tests.
-		// Exclusive creation never clobbers an addon installed by another process.
-		await fs.writeFile(addonPaths[host.addonNames.indexOf(addonName)], addon, { flag: "wx" });
+/** Use the addon already in the native directory, as CI provides it, or build it from this tree's Rust source. */
+async function provisionNative(host: DownstreamHost, version: string): Promise<void> {
+	const addonPath = path.join(root, "packages/natives/native", host.addonName);
+	if (!(await Bun.file(addonPath).exists())) await run([process.execPath, "run", "build:native"]);
+	const addon = await fs.readFile(addonPath);
+	if (!containsVersionStamp(addon, version) && !containsLegacyVersionSentinel(addon, version)) {
+		throw new Error(`${addonPath} does not carry the ${version} version stamp; delete it to rebuild`);
 	}
 }
 
-/** Refuse a provisioned addon that lacks native names this source tree declares: the tree is newer than the published release. */
-async function assertNativeSurface(host: DownstreamHost, version: string): Promise<void> {
+/** Refuse an addon that lacks native names this source tree declares: it was built from older source. */
+async function assertNativeSurface(host: DownstreamHost): Promise<void> {
 	const nativeDir = path.join(root, "packages/natives/native");
 	const declarations = await Bun.file(path.join(nativeDir, "index.d.ts")).text();
-	for (const addonName of host.addonNames) {
-		const missing = missingNativeNames(declarations, await Bun.file(path.join(nativeDir, addonName)).bytes());
-		if (missing.length === 0) continue;
-		throw new Error(
-			`${addonName} (upstream ${version}) lacks ${missing.length} native names this source tree declares: ${missing.join(", ")}. ` +
-				`The tree contains upstream commits newer than release v${version}. Merge the v${version} tag instead of upstream main, ` +
-				"or build and embed a matching custom native addon.",
-		);
-	}
+	const missing = missingNativeNames(declarations, await Bun.file(path.join(nativeDir, host.addonName)).bytes());
+	if (missing.length === 0) return;
+	throw new Error(
+		`${host.addonName} lacks ${missing.length} native names this source tree declares: ${missing.join(", ")}. Delete it to rebuild.`,
+	);
 }
 
 async function main(): Promise<void> {
@@ -168,8 +110,8 @@ async function main(): Promise<void> {
 	const statsPath = path.join(root, "packages/stats/src/embedded-client.generated.txt");
 	let originalStats: Buffer | undefined;
 	try {
-		await provisionNative(host, upstream, temporary);
-		await assertNativeSurface(host, upstream);
+		await provisionNative(host, upstream);
+		await assertNativeSurface(host);
 		originalStats = await fs.readFile(statsPath);
 		await run([process.execPath, "run", "gen:stats"]);
 		const viewerMetadata = await buildExportViewer({ outDir: path.join(temporary, "export-assets") });

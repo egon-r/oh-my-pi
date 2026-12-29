@@ -1,0 +1,44 @@
+name: "Build the native addon"
+description: >
+   Puts the pi_natives addon for one target, built from this tree's Rust source
+   with the Bazel targets upstream ships, into packages/natives/native. An addon
+   already built from identical native sources comes from the Actions cache.
+   Needs Bun and a Linux x64 runner (bazelisk cross-compiles the other targets).
+inputs:
+   target:
+      description: "//:natives-* target, e.g. linux-x64 or darwin-arm64"
+      required: true
+runs:
+   using: composite
+   steps:
+      - name: Restore the addon built from these sources
+        id: addon
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+           path: packages/natives/native/pi_natives.${{ inputs.target }}.node
+           key: addon-${{ inputs.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'MODULE.bazel', 'MODULE.bazel.lock', 'rust-toolchain.toml', '.bazelrc', '.bazelignore', '.bazelversion', 'BUILD.bazel', 'bazel/**', 'crates/**', 'packages/natives/package.json', 'scripts/bazel-natives.ts', 'scripts/stamp-native-version.ts') }}
+      # Compiled crates, fetched crates and toolchains, so a source change only rebuilds what it touched.
+      - name: Restore the cargo and Bazel caches
+        if: steps.addon.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+           path: |
+              ~/.cache/omp-bazel/disk
+              ~/.cache/omp-bazel/repository
+              ~/.cargo/registry
+              ~/.cargo/git
+           key: bazel-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'MODULE.bazel.lock', 'rust-toolchain.toml', '.bazelversion') }}-${{ github.sha }}
+           restore-keys: |
+              bazel-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'MODULE.bazel.lock', 'rust-toolchain.toml', '.bazelversion') }}-
+              bazel-${{ inputs.target }}-
+      - name: Build the addon
+        if: steps.addon.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+           TARGET: ${{ inputs.target }}
+        run: |
+           set -euo pipefail
+           if [ "$(ulimit -Sn)" != unlimited ] && [ "$(ulimit -Sn)" -lt 65536 ]; then ulimit -Sn 65536 || true; fi
+           bun scripts/bazel-natives.ts "$TARGET" --dest packages/natives/native -- \
+             --disk_cache="$HOME/.cache/omp-bazel/disk" \
+             --repository_cache="$HOME/.cache/omp-bazel/repository"

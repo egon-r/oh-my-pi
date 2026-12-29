@@ -16,10 +16,33 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  # The darwin addon is cross-compiled on Linux, the way upstream builds the one it publishes.
+  natives-darwin:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: ./.github/actions/native-addon
+        with:
+          target: darwin-arm64
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pi-natives-darwin-arm64
+          path: packages/natives/native/pi_natives.darwin-arm64.node
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     # Standard hosted runners are free for public repositories. Do not silently
     # spend private-repository minutes if visibility changes in the future.
     if: github.event.repository.private == false
+    needs: natives-darwin
     runs-on: macos-26
     timeout-minutes: 15
     outputs:
@@ -45,6 +68,10 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pi-natives-darwin-arm64
+          path: packages/natives/native
       - name: Build signed standalone archive and checksum
         run: bun scripts/build-downstream.ts
       - name: Generate the export viewer manifest for tests and type checks
@@ -66,6 +93,7 @@ jobs:
           "$RUNNER_TEMP/omp-smoke/bin/omp" --help > /dev/null
           codesign --verify --strict "$RUNNER_TEMP/omp-smoke/bin/omp"
           "$RUNNER_TEMP/omp-smoke/bin/omp" --smoke-test
+          bun ../scripts/smoke-commit.ts "$RUNNER_TEMP/omp-smoke/bin/omp"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: startsWith(github.ref, 'refs/tags/v')
         with:
@@ -79,7 +107,7 @@ jobs:
   build-linux:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,6 +129,9 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/native-addon
+        with:
+          target: linux-x64
       - name: Build unsigned standalone binary and checksum
         run: bun scripts/build-downstream.ts
       - name: Smoke-test packaged binary
@@ -112,6 +143,7 @@ jobs:
           ./omp-linux-x64 --version | grep -F -- "$EXPECTED_VERSION"
           ./omp-linux-x64 --help > /dev/null
           ./omp-linux-x64 --smoke-test
+          bun ../scripts/smoke-commit.ts ./omp-linux-x64
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: startsWith(github.ref, 'refs/tags/v')
         with:
