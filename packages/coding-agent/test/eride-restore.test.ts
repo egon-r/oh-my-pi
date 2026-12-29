@@ -252,8 +252,20 @@ describe("OSC 7771 eride stats encoder", () => {
 			return JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as Record<string, unknown>;
 		};
 		expect(keys({ busy: false, ...base })).toEqual({ busy: false, tps: 0, ctx: 1000, ctx_max: 200000 });
-		expect(keys({ busy: false, ...base, waiting: true })).toEqual({ busy: false, tps: 0, ctx: 1000, ctx_max: 200000, waiting: true });
-		expect(keys({ busy: false, ...base, stopped: true })).toEqual({ busy: false, tps: 0, ctx: 1000, ctx_max: 200000, stopped: true });
+		expect(keys({ busy: false, ...base, waiting: true })).toEqual({
+			busy: false,
+			tps: 0,
+			ctx: 1000,
+			ctx_max: 200000,
+			waiting: true,
+		});
+		expect(keys({ busy: false, ...base, stopped: true })).toEqual({
+			busy: false,
+			tps: 0,
+			ctx: 1000,
+			ctx_max: 200000,
+			stopped: true,
+		});
 		expect(formatErideStatsReport({ busy: false, ...base, waiting: "yes" as unknown as boolean })).toBeUndefined();
 	});
 

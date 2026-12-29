@@ -1911,11 +1911,11 @@ export class EventController {
 			busy,
 			tps: (mainRate ?? 0) + sub.tps,
 			ctx: usage?.tokens ?? 0,
-		ctxMax: usage?.contextWindow ?? session.model?.contextWindow ?? 0,
-		waiting: busy ? false : this.#erideWaiting(),
-		stopped: this.#statsStopped,
-	});
-	// The ticker also runs through a wait: it is what reports the wait's end without a turn.
+			ctxMax: usage?.contextWindow ?? session.model?.contextWindow ?? 0,
+			waiting: busy ? false : this.#erideWaiting(),
+			stopped: this.#statsStopped,
+		});
+		// The ticker also runs through a wait: it is what reports the wait's end without a turn.
 		if ((busy || this.#erideWaiting()) && !this.#statsTicker) {
 			this.#statsTicker = setInterval(() => this.#reportErideStats(this.#statsMainBusy), 1000);
 			this.#statsTicker.unref?.();
@@ -3505,14 +3505,15 @@ export class EventController {
 	async #finishAgentEnd(
 		event: Extract<AgentSessionEvent, { type: "agent_end" }>,
 		options?: { interrupted?: boolean; focusedWorkerEnd?: boolean },
-		): Promise<void> {
+	): Promise<void> {
 		this.#waitPhase = undefined;
 		this.#syncTerminalProgress();
 		this.ctx.statusLine.markActivityEnd();
 		{
 			const last = event.messages.findLast((message): message is AssistantMessage => message.role === "assistant");
 			if (this.ctx.viewSession === this.ctx.session)
-				this.#statsStopped = options?.interrupted === true || (last?.stopReason === "aborted" && isUserInterruptAbort(last));
+				this.#statsStopped =
+					options?.interrupted === true || (last?.stopReason === "aborted" && isUserInterruptAbort(last));
 		}
 		this.#lastAgentEndAt = Date.now();
 		this.#streamingReveal.stop();

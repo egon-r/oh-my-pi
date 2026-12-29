@@ -110,12 +110,22 @@ export interface ErideStats {
 export function formatErideStatsReport(stats: ErideStats): string | undefined {
 	const { busy, tps, ctx, ctxMax, waiting, stopped } = stats;
 	if (typeof busy !== "boolean") return undefined;
-	if ((waiting !== undefined && typeof waiting !== "boolean") || (stopped !== undefined && typeof stopped !== "boolean"))
+	if (
+		(waiting !== undefined && typeof waiting !== "boolean") ||
+		(stopped !== undefined && typeof stopped !== "boolean")
+	)
 		return undefined;
 	// eride ignores non-finite, negative or absurd numbers; never frame one.
 	if (![tps, ctx, ctxMax].every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) return undefined;
 	const payload = Buffer.from(
-		JSON.stringify({ busy, tps, ctx, ctx_max: ctxMax, ...(waiting !== undefined && { waiting }), ...(stopped !== undefined && { stopped }) }),
+		JSON.stringify({
+			busy,
+			tps,
+			ctx,
+			ctx_max: ctxMax,
+			...(waiting !== undefined && { waiting }),
+			...(stopped !== undefined && { stopped }),
+		}),
 		"utf8",
 	).toString("base64");
 	const seq = `${OSC_7771_STATS}${payload}${ST}`;
