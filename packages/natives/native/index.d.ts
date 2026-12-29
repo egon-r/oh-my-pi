@@ -6762,12 +6762,17 @@ export interface VcsPushOptions {
   forceWithLease?: boolean
 }
 
-/** Published private-index commit and any shared-index entries left staged. */
+/**
+ * Published private-index commit, any shared-index entries left staged, and
+ * what the `post-commit` hook printed.
+ */
 export interface VcsReconciledCommit {
   /** Published commit's object ID. */
   sha: string
   /** Staged changes left in the shared index or publication warnings. */
   indexNotes: Array<string>
+  /** `post-commit` hook stdout and stderr; empty when silent or absent. */
+  hookOutput: string
 }
 
 /** Restore options. */

@@ -257,26 +257,28 @@ impl GitRepo {
 	pub fn commit_create(&self, message: &str, options: &CommitOptions) -> Result<String> {
 		self
 			.commit_with_index(message, options, None)
-			.map(|(id, _)| id)
+			.map(|(id, ..)| id)
 	}
 
-	/// Publish a private-index commit and its shared-index reconciliation.
-	/// `selection` is the patch applied to the private index; overlapping
-	/// staged edits are preserved and reported. A missing expected HEAD means
+	/// Publish a private-index commit and its shared-index reconciliation,
+	/// returning its object id, the index notes and the `post-commit` hook's
+	/// output. `selection` is the patch applied to the private index;
+	/// overlapping staged edits are preserved and reported, and an empty
+	/// selection leaves the shared index alone. A missing expected HEAD means
 	/// the branch must be unborn.
 	pub fn commit_reconciled(
 		&self,
 		message: &str,
 		options: &CommitOptions,
 		selection: &str,
-	) -> Result<(String, Vec<String>)> {
+	) -> Result<(String, Vec<String>, String)> {
 		if options.index_path.is_none() || !options.files.is_empty() {
 			return Err(Error::backend(
 				"git commit",
 				"reconciliation requires a complete private index",
 			));
 		}
-		self.commit_with_index(message, options, Some(selection))
+		self.commit_with_index(message, options, Some(selection).filter(|patch| !patch.is_empty()))
 	}
 
 	fn commit_with_index(
@@ -284,7 +286,7 @@ impl GitRepo {
 		message: &str,
 		options: &CommitOptions,
 		reconcile: Option<&str>,
-	) -> Result<(String, Vec<String>)> {
+	) -> Result<(String, Vec<String>, String)> {
 		let repo = self.gix_commit()?;
 		// Git rejects a malformed value before doing any work; reading it as
 		// `false` would silently write unsigned commits.
@@ -482,8 +484,13 @@ impl GitRepo {
 		} else {
 			Vec::new()
 		};
-		let _ = run_commit_hook(self, &repo, "post-commit", &[], options);
-		Ok((id.to_hex().to_string(), notes))
+		// The commit exists: a failing hook only has something to say.
+		let hook_output = match run_commit_hook(self, &repo, "post-commit", &[], options) {
+			Ok(output) => String::from_utf8_lossy_owned(output),
+			Err(Error::Cli { stderr, .. }) => stderr,
+			Err(err) => err.to_string(),
+		};
+		Ok((id.to_hex().to_string(), notes, hook_output))
 	}
 
 	/// The commit `HEAD` names, `None` while it is unborn.
@@ -1468,8 +1475,9 @@ const SESSION_HOOK_ENV: [(&str, &str); 3] =
 /// Run a commit hook; `index_path` is exported as `GIT_INDEX_FILE` when the
 /// commit is built from an alternate index, as `git commit --only` does.
 ///
-/// Like `git commit`, the hook's stdout goes to its stderr: a rejection
-/// carries both streams, interleaved, in the `stderr` of [`Error::Cli`], so
+/// Like `git commit`, the hook's stdout goes to its stderr: success returns
+/// both streams, interleaved, and a rejection carries them in the `stderr` of
+/// [`Error::Cli`], so
 /// hooks that report on stdout (the `pre-commit` framework) still explain the
 /// failure.
 fn run_commit_hook(
@@ -1478,7 +1486,7 @@ fn run_commit_hook(
 	name: &str,
 	args: &[&OsStr],
 	options: &CommitOptions,
-) -> Result<()> {
+) -> Result<Vec<u8>> {
 	let configured = hook_configured(repo, name);
 	let mut command = match repository.hook_path_in(repo, name)? {
 		// Windows CreateProcess cannot execute a shebang script directly.
@@ -1487,7 +1495,7 @@ fn run_commit_hook(
 			export_git_exec_path(&mut command, repository.root());
 			command
 		},
-		None if !configured => return Ok(()),
+		None if !configured => return Ok(Vec::new()),
 		// Only git runs config-defined hooks, together with the hooks-directory
 		// file in its own order, and through its own shell on Windows, exactly
 		// as `git commit` does.
@@ -1536,7 +1544,7 @@ fn run_commit_hook(
 	let status = child.wait().map_err(io_failed)?;
 	read.map_err(io_failed)?;
 	if status.success() {
-		return Ok(());
+		return Ok(output);
 	}
 	Err(Error::Cli {
 		command:   command_name(),

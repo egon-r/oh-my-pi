@@ -184,7 +184,10 @@ export function createCommitPrelude(session: ToolSession): HostEvalPreludeDefini
 				if (placedOn && placedOn !== draft.head) {
 					lines.push(`HEAD had moved to ${placedOn.slice(0, 10)}; the selection applied cleanly on top.`);
 				}
-				lines.push(...outcome.indexNotes, "", "Remaining:", remaining.summary());
+				lines.push(...outcome.indexNotes);
+				const hookOutput = outcome.hookOutput.trimEnd();
+				if (hookOutput) lines.push("post-commit hook:", hookOutput);
+				lines.push("", "Remaining:", remaining.summary());
 				return { text: lines.join("\n"), details: { ...outcome, remaining: describe(remaining) } };
 			}
 		}

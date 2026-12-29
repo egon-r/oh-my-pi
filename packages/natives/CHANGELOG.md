@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `commitReconciled()` now returns the post-commit hook's output as `hookOutput` and accepts an empty selection.
+
 ## [19.8.12] - 2026-12-23
 
 ### Added
