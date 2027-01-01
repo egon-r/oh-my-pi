@@ -22,7 +22,9 @@ export function applyCleanLaunch(args: Args): void {
 	}
 	if (!args.clean) return;
 	if (args.extensions?.length || args.hooks?.length || args.trustedExtensions?.length) {
-		throw new CliUsageError("--clean cannot be combined with --extension, -e, --hook, or --trusted-extension");
+		throw new CliUsageError(
+			`${args.bare ? "--bare" : "--clean"} cannot be combined with --extension, -e, --hook, or --trusted-extension`,
+		);
 	}
 	// `--no-tools` without `--tools` still means none.
 	if (!args.noTools) args.tools ??= [...(args.bare ? BARE_TOOLS : CLEAN_TOOLS)];

@@ -34,3 +34,18 @@ describe("--clean", () => {
 		expect(() => parseArgs(["--clean", "-e", "./ext.ts"])).toThrow("--clean cannot be combined");
 	});
 });
+
+describe("--bare", () => {
+	it("is --clean with only bash and edit", () => {
+		const bare = parseArgs(["--bare"]);
+		expect(bare.tools).toEqual([...BARE_TOOLS]);
+		const clean = parseArgs(["--clean"]);
+		expect<unknown>({ ...bare, bare: undefined, tools: clean.tools }).toEqual({ ...clean, bare: undefined });
+		expect(parseArgs(["--bare", "--tools", "read,bash"]).tools).toEqual(["read", "bash"]);
+	});
+
+	it("refuses inputs it would silently ignore", () => {
+		expect(() => parseArgs(["--bare", "-e", "./ext.ts"])).toThrow("--bare cannot be combined");
+		expect(() => parseArgs(["--bare", "--system-prompt-template", "t.md"])).toThrow("--bare cannot be combined");
+	});
+});
