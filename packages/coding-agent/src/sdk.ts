@@ -283,6 +283,7 @@ import {
 } from "./session/messages";
 import {
 	capArchiveFrameBytes,
+	countImageBlocks,
 	clampProviderContextImageBytes,
 	clampProviderContextImages,
 	dropUnreadableContextImages,
@@ -339,6 +340,8 @@ import { SnapcompactInlineTransformer } from "./session/snapcompact-inline";
 import { createSnapcompactSavingsRecorder } from "./session/snapcompact-savings-journal";
 import { createSpeculativeToolExecutionConfig } from "./speculation/host";
 import { closeAllConnections } from "./ssh/connection-manager";
+import { peekStencilAuth } from "./stencil/credential";
+import { knownMediaKinds, refreshMediaKinds } from "./stencil/media-roster";
 import {
 	type BuildSystemPromptResult,
 	buildSystemPrompt as buildSystemPromptInternal,
@@ -427,13 +430,14 @@ import { createRatchetPrelude } from "./ratchet/prelude-definition";
 import { createArchivePrelude } from "./archive/prelude-definition";
 import { ToolContextStore, type ToolSecretBoundary } from "./tools/context";
 import { isIrcEnabled } from "./irc/messaging";
-import { imageGenTool } from "./tools/image-gen";
+import { mediaAvailability } from "./tools/media/availability";
+import type { MediaAvailability } from "./tools/media/types";
+import { createMediaPrelude } from "./tools/media/prelude-definition";
 import { isFindEnabled } from "./tools/jfind";
 import { wrapToolWithMetaNotice } from "./tools/output-meta";
 import { isFilesystemSourcePath } from "./tools/path-utils";
 import { isAutoQaEnabled } from "./tools/report-tool-issue";
 import { queueResolveHandler } from "./tools/resolve";
-import { ttsTool } from "./tools/tts";
 import type { ActiveRepoContext } from "./modes/view-model/status-line/host";
 import { resolveActiveRepoContext } from "./utils/active-repo-context";
 import { EventBus, emitSubagentFrame } from "./utils/event-bus";
@@ -456,9 +460,8 @@ import {
 	cfgAsyncWidgets,
 	cfgComputerEnabled,
 	cfgRatchetEnabled,
-	cfgGenerateImageEnabled,
+	cfgMediaEnabled,
 	cfgSecurityEnabled,
-	cfgSpeechgenEnabled,
 	cfgToolsAbortOnFabricatedResult,
 	cfgToolsIntentTracing,
 	cfgToolsMaxTimeout,
@@ -1111,8 +1114,9 @@ export interface CreateAgentSessionOptions {
 	 * Whether this top-level session takes over, until disposed, the process-global state that
 	 * follows one settings instance (setting effects and capability provider toggles), and publishes
 	 * its skills and rules as the lists `skill://` and `rule://` read for a caller that names no
-	 * session. Helper sessions a host session spawns on its behalf (security scan, agent-spec
-	 * generation) pass `false`. Subagents (`parentTaskPrefix`/`taskDepth`) never bind. Default: true.
+	 * session. Disposing it also ends every subagent in the process. Helper sessions a host session
+	 * spawns on its behalf (security scan, agent-spec generation) pass `false`, and end only the
+	 * subagents in their own spawn tree. Subagents (`parentTaskPrefix`/`taskDepth`) never bind. Default: true.
 	 */
 	bindProcessState?: boolean;
 	/** Task recursion depth (for subagent sessions). Default: 0 */
@@ -1176,6 +1180,11 @@ export interface CreateAgentSessionOptions {
 	 * (`ToolSession.getRootSessionId`). Undefined for a main session, and for a subagent spawned under none.
 	 */
 	rootSessionId?: string;
+	/**
+	 * `instanceKey` of the top-level session this subagent and its own spawns end with. Undefined for a top-level
+	 * session, which owns what it spawns.
+	 */
+	ownerKey?: string;
 
 	/** Session manager. Default: session stored under the configured agentDir sessions root */
 	sessionManager?: SessionManager;
@@ -1593,6 +1602,7 @@ function isLegacyBuiltinToolDefinition(tool: CustomTool | ToolDefinition): boole
 const TOOL_DEFINITION_MARKER = Symbol("__isToolDefinition");
 /** Matches the truncation applied to per-server instructions inside `rebuildSystemPrompt`. */
 const MAX_MCP_INSTRUCTIONS_LENGTH = 4000;
+
 /** Built-ins `createTools` force-includes into explicit tool lists; the active set mirrors them. */
 const SESSION_MANAGED_BUILTIN_TOOL_NAMES = ["manage_skill", "learn", "context_notes", "new_context"];
 
@@ -2262,6 +2272,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				cacheDbPath: getModelDbPath(agentDir),
 			},
 		);
+	const ownedRegistry = options.modelRegistry ? undefined : modelRegistry;
+	if (ownedRegistry) startupCleanup.defer(() => ownedRegistry.dispose());
 	let prewalk = options.prewalk;
 	let deferredPrewalk = options.deferredPrewalk;
 	// Track whether we internally created the authStorage so we can close it
@@ -2294,6 +2306,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		}
 	});
 	startupCleanup.defer(unsubscribeCredentialDisabled);
+	let unsubscribeMediaCredentials: (() => void) | undefined;
+	startupCleanup.defer(() => unsubscribeMediaCredentials?.());
 	const deferredModelPatterns = Array.isArray(options.modelPattern)
 		? options.modelPattern.map(pattern => pattern.trim()).filter(Boolean)
 		: options.modelPattern?.trim()
@@ -3139,6 +3153,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				session ? session.trackEvalExecution(execution, abortController) : execution,
 			getSessionId: () => sessionManager.getSessionId?.() ?? null,
 			getRootSessionId: () => options.rootSessionId,
+			getOwnerKey: () => options.ownerKey ?? (isSubagentSession ? undefined : session?.instanceKey),
 			isDisposed: () => session?.isDisposed ?? false,
 			getHindsightSessionState: () => session?.getHindsightSessionState(),
 			getMnemopiSessionState: () => session?.getMnemopiSessionState(),
@@ -3301,6 +3316,19 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		let archivePrelude: EvalPreludeDefinition | undefined;
 		let commitPrelude: EvalPreludeDefinition | undefined;
 		let dsmPrelude: EvalPreludeDefinition | undefined;
+		let mediaPrelude: EvalPreludeDefinition | undefined;
+		/**
+		 * Kernel setup and prelude listings share one catalog scan until a login, catalog, model,
+		 * roster or setting changes. Help reads and calls also pick up runtime key overrides.
+		 */
+		let mediaCapabilities: MediaAvailability | undefined;
+		const availableMedia = (options?: { refresh: boolean }): MediaAvailability => {
+			if (!options?.refresh && mediaCapabilities) return mediaCapabilities;
+			const loggedIn = peekStencilAuth(authStorage).status !== "missing";
+			const kinds = (loggedIn && knownMediaKinds(settings.getStorage())) || [];
+			mediaCapabilities = mediaAvailability(settings, modelRegistry, session?.model ?? model, kinds);
+			return mediaCapabilities;
+		};
 		// MCP servers as eval globals: every server under `mcp.evalNamespaces` (exclusive), plus servers
 		// with more than `mcp.namespaceThreshold` tools (auto-namespaced). The catalog is built with the
 		// skill description catalog below; until then (and before any MCP tool exists) no namespace is listed.
@@ -3338,6 +3366,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			if (cfgDisasmBackend.get(settings) !== undefined) {
 				dsmPrelude ??= createDsmPrelude(toolSession);
 				builtins.push(dsmPrelude);
+			}
+			if (cfgMediaEnabled.get(settings)) {
+				mediaPrelude ??= createMediaPrelude({
+					available: availableMedia,
+					context: () => ({ sessionManager, modelRegistry, model: session?.model ?? model, settings }),
+				});
+				builtins.push(mediaPrelude);
 			}
 			const enabled = getEnabledEvalPreludes(builtins);
 			if (!mcpNamespaces) return enabled;
@@ -4515,7 +4550,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					if (prepared !== args) redactOutput = true;
 					return prepared;
 				},
-				sanitizeArguments: args => obfuscateToolArguments(obfuscator, args),
+				sanitizeArguments: args =>
+					redactOutput
+						? obfuscator.withOutputRedaction(() => obfuscateToolArguments(obfuscator, args))
+						: obfuscateToolArguments(obfuscator, args),
 				transformResult: result =>
 					redactOutput ? obfuscator.withOutputRedaction(() => obfuscateToolResult(obfuscator, result)) : result,
 				deliverUpdate: (update, _toolName, deliver) => {
@@ -4589,8 +4627,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			}),
 		];
 		// `wrapToolWithMetaNotice` runs the centralized large-output → artifact spill.
-		// Built-in tools get it in `createTools`; extension, SDK-custom, image-gen,
-		// TTS, and startup (non-deferred) MCP tools all funnel through here, so apply
+		// Built-in tools get it in `createTools`; extension, SDK-custom,
+		// and startup (non-deferred) MCP tools all funnel through here, so apply
 		// it once at this adapter boundary (idempotent — a no-op if already wrapped).
 		const wrappedExtensionTools: Tool[] = deduplicateMCPToolsByName(
 			wrapRegisteredTools(allCustomTools, extensionRunner).map(wrapToolWithMetaNotice),
@@ -4649,49 +4687,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		for (const tool of toolRegistry.values()) {
 			toolRegistry.set(tool.name, new ExtensionToolWrapper(tool, extensionRunner));
 		}
-		// Image and speech generation are optional custom tools gated by live settings.
-		// They install here, not through the custom-tools extension, so the settings
-		// reconcile can add and remove exactly the entries it owns and never a
-		// same-named extension tool, which keeps precedence over them.
-		const settingsGatedCustomEntries = new Map<string, Tool>();
-		const reconcileSettingsGatedCustomTools = async (): Promise<{ added: Tool[]; removed: string[] }> => {
-			const added: Tool[] = [];
-			const removed: string[] = [];
-			if (restrictToolNames) return { added, removed };
-			const wanted: CustomTool[] = [];
-			// Image generation also honors an explicit tool whitelist: custom tools are
-			// force-activated, so `--no-tools` or a list without `generate_image` must
-			// keep it out (issue #5305).
-			const imageGenRequested = !options.toolNames || options.toolNames.includes("generate_image");
-			if (cfgGenerateImageEnabled.get(settings) && imageGenRequested) {
-				wanted.push(imageGenTool as unknown as CustomTool);
-			}
-			if (cfgSpeechgenEnabled.get(settings)) wanted.push(ttsTool as unknown as CustomTool);
-			const wantedNames = new Set(wanted.map(tool => tool.name));
-			for (const [name, entry] of settingsGatedCustomEntries) {
-				if (wantedNames.has(name)) continue;
-				settingsGatedCustomEntries.delete(name);
-				// A later same-named registration superseded this entry; it stays.
-				if (toolRegistry.get(name) !== entry) continue;
-				toolRegistry.delete(name);
-				removed.push(name);
-			}
-			for (const tool of wanted) {
-				if (toolRegistry.has(tool.name)) continue;
-				const definition = customToolToDefinition(tool);
-				const [adapted] = wrapRegisteredTools(
-					[{ definition, extensionPath: "<sdk>", sourceInfo: extensionToolSourceInfo(definition, "<sdk>") }],
-					extensionRunner,
-				);
-				if (!adapted) continue;
-				const entry = new ExtensionToolWrapper(wrapToolWithMetaNotice(adapted), extensionRunner) as Tool;
-				toolRegistry.set(tool.name, entry);
-				settingsGatedCustomEntries.set(tool.name, entry);
-				added.push(entry);
-			}
-			return { added, removed };
-		};
-		await reconcileSettingsGatedCustomTools();
 		// Hashline `edit` stays in the registry so Cursor can call it as MCP.
 		// Native StrReplace arrives as `editToolCall` and materializes through
 		// exec `readArgs`/`writeArgs`; `pi_edit` still needs a `replace`-mode
@@ -4789,11 +4784,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						name === "rewind"
 					: native.hidden !== true;
 				added.push({ name, builtIn: true, activate });
-			}
-			const custom = await reconcileSettingsGatedCustomTools();
-			removed.push(...custom.removed);
-			for (const entry of custom.added) {
-				added.push({ name: entry.name, builtIn: false, activate: entry.hidden !== true });
 			}
 			syncToolCommandState();
 			return { added, removed, toolCommands: toolSession.toolCommands };
@@ -5392,11 +5382,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// unless the effective registry winner is hidden / defaultInactive. Restricted callers own the list.
 		const alwaysInclude: string[] = restrictToolNames
 			? []
-			: [
-					...sdkCustomTools.map(t => t.name),
-					...registeredTools.map(t => t.definition.name),
-					...settingsGatedCustomEntries.keys(),
-				].filter(name => !defaultInactiveToolNames.has(name));
+			: [...sdkCustomTools.map(t => t.name), ...registeredTools.map(t => t.definition.name)].filter(
+					name => !defaultInactiveToolNames.has(name),
+				);
 		for (const name of alwaysInclude) {
 			if (toolRegistry.has(name) && !initialToolNames.includes(name)) {
 				initialToolNames.push(name);
@@ -5414,6 +5402,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			kind: agentKind,
 			parentId: options.parentAgentId,
 			parentSessionKey: options.parentSessionKey,
+			ownerKey: options.ownerKey,
 			history: options.rootSessionId === undefined ? undefined : { rootSessionId: options.rootSessionId },
 			session: null,
 			sessionFile: sessionManager.getSessionFile() ?? null,
@@ -5632,8 +5621,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				transformed = clampProviderContextAudio(transformed, transformModel, cfgImagesEvictionStep.get(settings));
 				transformed = obfuscateProviderContext(secrets.obfuscator, transformed);
 				// The archive was sized for the model active at the last context build; a model switch may have lowered the budget.
+				const archived = countImageBlocks(transformed, true) > 0;
 				transformed = capArchiveFrameBytes(transformed, transformModel);
+				const archiveFrames = archived ? countImageBlocks(transformed, true) : 0;
 				transformed = await snapcompactInline.transform(transformed, transformModel, sent);
+				const images = archived ? countImageBlocks(transformed) : 0;
 				const evictedImages = sent.evictedFor(transformModel);
 				transformed = clampProviderContextImages(
 					transformed,
@@ -5666,6 +5658,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					cfgImagesEvictionStep.get(settings),
 					evictedImages,
 				);
+				// At least this many: every image the limits above left out is taken to be a frame.
+				sent.archiveFrames = archived
+					? Math.max(0, archiveFrames - Math.max(0, images - countImageBlocks(transformed)))
+					: undefined;
 				// Keep per-request volatility out of the system prompt: the date/cwd
 				// reminder rides on the first user turn so open-weight providers keep
 				// their tool-schema prefix cache (#7404).
@@ -6547,6 +6543,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// resource frame would otherwise report every server as empty.
 			advisorMcpResources: cursorMcpResources,
 			titleSystemPrompt: options.titleSystemPrompt,
+			printMode: options.printMode === true && !isSubagentSession,
 			autoTitle: options.autoTitle === true && !isSubagentSession,
 			showsTitle: options.showsTitle === true && !isSubagentSession,
 		});
@@ -6627,6 +6624,40 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		});
 		if (!restrictToolNames) {
 			cfgSessionToolGates.listen(session, () => reconcileGatedTools());
+			const invalidateMedia = (): void => {
+				mediaCapabilities = undefined;
+			};
+			/** Ask Stencil Cloud which media kinds it has, when that is unknown, old, or `force`d by a new login. */
+			const refreshMediaRoster = (force = false): void => {
+				if (!cfgMediaEnabled.get(settings) || !toolRegistry.has("eval")) return;
+				if (peekStencilAuth(authStorage).status === "missing") return;
+				const cloud = { authStorage, sessionId: sessionManager.getSessionId() };
+				void refreshMediaKinds(cloud, settings.getStorage(), force).then(invalidateMedia);
+			};
+			// Logins and catalogs may have landed while the session was being built.
+			invalidateMedia();
+			refreshMediaRoster();
+			cfgMediaEnabled.listen(session, () => refreshMediaRoster());
+			let stencilAuth = peekStencilAuth(authStorage).status;
+			unsubscribeMediaCredentials = authStorage.credentials.onGeneration(() => {
+				const status = peekStencilAuth(authStorage).status;
+				const loggedIn = status !== stencilAuth && status !== "missing";
+				stencilAuth = status;
+				invalidateMedia();
+				if (loggedIn) refreshMediaRoster(true);
+			});
+			session.addDisposer(
+				modelRegistry.onCatalogLanded(() => {
+					invalidateMedia();
+					refreshMediaRoster();
+				}),
+			);
+			session.addDisposer(
+				session.subscribe(event => {
+					if (event.type === "model_changed") invalidateMedia();
+				}),
+			);
+			session.addDisposer(settings.onAnyEffectiveChange(invalidateMedia));
 			// `find.enabled: auto` follows the judge role; a role change only touches
 			// the prompt when it actually adds or removes `find`.
 			cfgModelRoles.listen(session, () => reconcileGatedTools({ refreshPrompt: false }));
@@ -7158,6 +7189,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			const originalDispose = session.dispose.bind(session);
 			let tinyClientReleased = false;
 			session.dispose = async (disposeOptions?: AgentSessionDisposeOptions) => {
+				// beginDispose() throws while a project move holds the session. Outside the `try`: a timeout
+				// releases nothing, so the session stays whole and dispose can run again.
+				if (session.isProjectMoving) await session.waitForProjectMove();
 				try {
 					// Reject new session work (eval starts) the moment disposal
 					// begins — the lifecycle await below opens an async gap before
@@ -7179,7 +7213,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 							getActiveModelString,
 						};
 						await vibeRegistry.suspendScope(vibeRegistry.ownerScope(vibeParentSession), scopedAsyncJobManager);
-						await AgentLifecycleManager.global().dispose();
+						// A helper session ends before its host, whose subagents must stay.
+						const lifecycle = AgentLifecycleManager.global();
+						await (bindsProcessState ? lifecycle.dispose() : lifecycle.releaseOwned(session.instanceKey));
 					}
 					await originalDispose(disposeOptions);
 				} finally {
@@ -7197,6 +7233,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					}
 					unregisterUnlessParked();
 					unsubscribeCredentialDisabled();
+					unsubscribeMediaCredentials?.();
+					ownedRegistry?.dispose();
 					unbindSessionEffects?.();
 					restoreProviderToggles?.();
 					unsubscribeMcpNotifications?.();

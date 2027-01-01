@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildAvailableSlashCommands } from "@oh-my-pi/pi-coding-agent/slash-commands/available-commands";
+import { installSlashPolicy, resetSlashPolicy } from "../src/fork/slash-policy";
 
 type FileCommand = { name: string; description: string; content: string; source: string; argumentHint?: string };
 const custom = (name: string, description: string, path?: string, source = "project") => ({
@@ -10,7 +11,14 @@ const custom = (name: string, description: string, path?: string, source = "proj
 async function build(
 	session: Record<string, unknown>,
 	fileCommands: FileCommand[] = [],
-	hostFeatures = { plan: true, loop: true, goal: true },
+	hostFeatures = {
+		setPlanMode: true,
+		reviewPlan: true,
+		runLoopCommand: true,
+		runGoalCommand: true,
+		startGuidedGoal: true,
+		runTanCommand: true,
+	},
 ) {
 	const loaded: FileCommand[][] = [];
 	const commands = await buildAvailableSlashCommands(
@@ -113,12 +121,53 @@ describe("buildAvailableSlashCommands", () => {
 		expect(byName.plugins.aliases).toEqual(["plugin"]);
 	});
 
-	test("lists a builtin only where the host runs its feature, and keeps its name reserved elsewhere", async () => {
+	test("keeps fork-disabled names reserved even when the host lacks the builtin feature", async () => {
+		installSlashPolicy({});
+		try {
+			const { byName } = await build(
+				{
+					customCommands: [custom("loop", "Custom loop")],
+					extensionRunner: { getRegisteredCommands: () => [{ name: "tan:notes" }] },
+				},
+				[],
+				{
+					setPlanMode: true,
+					reviewPlan: true,
+					runLoopCommand: false,
+					runGoalCommand: true,
+					startGuidedGoal: true,
+					runTanCommand: false,
+				},
+			);
+			expect(byName.loop).toBeUndefined();
+			expect(byName["tan:notes"]).toBeUndefined();
+		} finally {
+			resetSlashPolicy();
+		}
+	});
+
+	test("lists a builtin only where the host runs its feature, and leaves its name to other commands elsewhere", async () => {
 		const loopFile = [{ name: "loop", description: "My loop note", content: "body", source: "test" }];
-		expect((await build({}, loopFile)).byName.loop.source).toBe("builtin");
-		// The host cannot run /loop, yet dispatch still resolves the builtin, so the file command is not offered.
-		const { byName } = await build({}, loopFile, { plan: true, loop: false, goal: true });
-		expect(byName.loop).toBeUndefined();
+		const extensionRunner = {
+			getRegisteredCommands: (reserved: ReadonlySet<string>) =>
+				[{ name: "tan" }, { name: "tan:notes" }, { name: "plan" }].filter(command => !reserved.has(command.name)),
+		};
+		const full = await build({ extensionRunner }, loopFile);
+		expect(full.byName.loop.source).toBe("builtin");
+		expect(full.byName.tan.source).toBe("builtin");
+		expect(full.byName["tan:notes"]).toBeUndefined();
+
+		const { byName } = await build({ extensionRunner }, loopFile, {
+			setPlanMode: true,
+			reviewPlan: true,
+			runLoopCommand: false,
+			runGoalCommand: true,
+			startGuidedGoal: true,
+			runTanCommand: false,
+		});
+		expect(byName.loop.source).toBe("file");
+		expect(byName.tan.source).toBe("extension");
+		expect(byName["tan:notes"].source).toBe("extension");
 		expect(byName.plan.source).toBe("builtin");
 	});
 });
