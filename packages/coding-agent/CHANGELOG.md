@@ -17,6 +17,7 @@
 
 ### Added
 
+- Set exact filenames to `"summary"` in `.omp/edit-display.json` to show line counts instead of completed edit diffs in the transcript.
 - Spotlight (tool-output shaping, `find` ranking, `spotlight` compaction, `omp spot`) can rank through a model instead of Stencil Cloud: assign `modelRoles.spotlight` (e.g. `local-judge/qwen3.5:9b:off`, or `@judge` to follow the judge role) and it scores each item through that role's judgment chain with no Stencil credential; a `rerank:qwen3-reranker-0.6b` value instead ranks through a local Qwen3-Reranker cross-encoder on a managed llama-server (tens of milliseconds per ranking); leave the role unset to keep Stencil Cloud.
 - `omp --clean` starts a bare session: no context files, rules, skills, extensions, MCP servers, memory, LSP or title generation, with only read, bash, edit, write, grep and glob, or exactly the tools given with `--tools`. Combine it with `--model <id>:<effort>`.
 - Turn on `usage.anonymize` to share `/usage` and `omp usage` output: providers show as Provider A, B, … and accounts, plans, limit and model names are left out. Off by default; toggle it in `/settings` under Appearance → Display.

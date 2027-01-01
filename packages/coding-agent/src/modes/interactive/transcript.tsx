@@ -41,6 +41,7 @@ import type {
 	TranscriptPresenter as PresenterFn,
 } from "../../extensibility/extensions/render-types";
 import { buildWireReferenceResolver, type WireReferenceResolver } from "../../atoms";
+import { EditDisplayRules } from "../../fork/edit-display";
 import { type AgentViewSession, isLocalAgentSession, localObfuscator } from "../../session/agent-session-handle";
 import type { RequestTrace } from "../../session/request-trace";
 import type { BashExecutionMessage, PythonExecutionMessage } from "../../session/transcript/messages";
@@ -210,6 +211,7 @@ interface PendingRun {
 /** See the module docs. */
 export class TranscriptPresenter {
 	readonly #host: PresenterHost;
+	readonly #editDisplay = new EditDisplayRules();
 	readonly #presenters = signal<readonly PresenterFn[]>([]);
 	/** Bumped to ask the presenters again. */
 	readonly #presentationRevision = signal(0);
@@ -836,7 +838,11 @@ export class TranscriptPresenter {
 			(spec.name === "task" || spec.name === "wait" || spec.name === "bash") && builtIn
 				? this.#host.fleet
 				: undefined;
-		if (editMode || fleet) call.setRenderContext({ ...(editMode ? { editMode } : {}), ...(fleet ? { fleet } : {}) });
+		const summaryFiles =
+			builtIn && (spec.name === "edit" || spec.name === "apply_patch")
+				? this.#editDisplay.forCwd(this.#host.viewSession.sessionManager.getCwd())
+				: undefined;
+		if (editMode || fleet || summaryFiles) call.setRenderContext({ editMode, fleet, summaryFiles });
 		// A live `todo` result strikes the tasks it completed through on the spinner clock, which the
 		// look plays only while the block is live: the card holds its settle for the strike while it
 		// draws its look (not with tool activity hidden or a compact presentation). A replayed one

@@ -234,6 +234,51 @@ describe("extension transcript presenters", () => {
 	/** Spy the host's scrollback replays (rebuilding terminal history). */
 	const replays = () => vi.spyOn(mode.shell.host!, "replayHistory");
 
+	it("summarizes configured edit basenames in the live and rebuilt transcript", async () => {
+		const cwd = tempDir.path();
+		await Bun.write(path.join(cwd, ".omp", "edit-display.json"), '{"bun.lock": "summary", "keep.ts": "full"}');
+		vi.spyOn(session, "hasBuiltInTool").mockImplementation(name => name === "apply_patch");
+		await start();
+
+		const id = "edit-display";
+		const args = { path: "nested/bun.lock", previewDiff: "-1|pending-old\n+1|pending-new" };
+		const files = [
+			{ path: path.join(cwd, "nested/bun.lock"), diff: "-1|lock-old\n+1|lock-new\n+2|lock-added" },
+			{ path: path.join(cwd, "nested/Bun.lock"), diff: "+1|case-sensitive-diff" },
+			{ path: path.join(cwd, "nested/keep.ts"), diff: "+1|full-diff" },
+		];
+		const result = {
+			content: [{ type: "text" as const, text: "Applied patch" }],
+			details: { diff: "", perFileResults: files },
+			isError: false,
+		};
+		const tool = mode.presentToolCall({ name: "apply_patch", args, tool: undefined, id, cwd });
+		const counts = /\+2[^\n]*-1/;
+		expect(chat()).toContain("pending-new");
+
+		tool.updateResult(result, false, id);
+		const assertSummary = () => {
+			const text = chat();
+			expect(text.split("\n").find(row => row.includes("nested/bun.lock"))).toMatch(counts);
+			expectText(text, ["case-sensitive-diff", "full-diff"], ["lock-new", "lock-added", "pending-new"]);
+		};
+		assertSummary();
+
+		const timestamp = Date.now();
+		session.sessionManager.appendMessage(
+			assistant([{ type: "toolCall", id, name: "apply_patch", arguments: args }], "toolUse", timestamp),
+		);
+		session.sessionManager.appendMessage({
+			role: "toolResult",
+			toolCallId: id,
+			toolName: "apply_patch",
+			timestamp: timestamp + 1,
+			...result,
+		});
+		await mode.renderInitialMessages();
+		assertSummary();
+	});
+
 	it("restores the pending steer ahead of a draft when the native queue pill’s Edit is clicked", async () => {
 		mode.compactionQueuedMessages = [{ text: "Check the release", mode: "steer" }];
 		mode.updatePendingMessagesDisplay();

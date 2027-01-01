@@ -68,6 +68,30 @@ function resultRows(result: ToolCallResult, args: unknown, options: CardOptions 
 	return rows(call, options);
 }
 
+it("keeps rejected operations and line counts when an expanded rename is summarized", () => {
+	const diff = "-1|original body\n+1|replacement body";
+	const rendered = plain(
+		resultRows(
+			{
+				content: [],
+				details: {
+					path: "/repo/renamed.lock",
+					sourcePath: "/repo/bun.lock",
+					move: "renamed.lock",
+					rejected: "Hunk did not match",
+					diff,
+				},
+				isError: true,
+			},
+			{},
+			{ expanded: true, context: { summaryFiles: new Set(["bun.lock"]) } },
+		),
+	).join("\n");
+	expect(rendered).toMatch(/bun\.lock.*renamed\.lock.*\+1.*-1/);
+	expect(rendered).toContain("Hunk did not match");
+	expect(rendered).not.toContain("replacement body");
+});
+
 function makeEditSession(cwd: string) {
 	return {
 		cwd,

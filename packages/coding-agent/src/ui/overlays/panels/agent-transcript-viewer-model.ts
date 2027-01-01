@@ -33,6 +33,7 @@ import type {
 	AgentTranscriptEntry,
 	AgentTranscriptSource,
 } from "../../../modes/view-model/overlays/agent-transcript-viewer";
+import { EditDisplayRules } from "../../../fork/edit-display";
 import { type TurnUsageSummary, TurnUsageTally } from "../../../modes/view-model/overlays/usage-row";
 import { imageContent, textContent } from "../../../session/transcript/transcript-entry";
 import { resolveEditToolMode } from "../../../utils/edit-mode";
@@ -224,6 +225,7 @@ function splitComplete(text: string): { complete: string; pending: string } {
 }
 
 export class AgentTranscriptViewerModel {
+	readonly #editDisplay = new EditDisplayRules();
 	/** Bumped on every change either face shows. */
 	readonly rev = signal(0);
 	readonly blocks = signal<readonly ViewerBlock[]>([]);
@@ -618,10 +620,17 @@ export class AgentTranscriptViewerModel {
 							...(this.deps.inspectShell ? { inspectShell: this.deps.inspectShell } : {}),
 						});
 						const settings = this.deps.settings;
-						if (settings && part.name === "edit") {
-							const model = formatModelString({ provider: message.provider, id: message.model });
+						if (settings && (part.name === "edit" || part.name === "apply_patch")) {
 							call.setRenderContext({
-								editMode: resolveEditToolMode({ settings, getActiveModelString: () => model }),
+								editMode:
+									part.name === "edit"
+										? resolveEditToolMode({
+												settings,
+												getActiveModelString: () =>
+													formatModelString({ provider: message.provider, id: message.model }),
+											})
+										: undefined,
+								summaryFiles: this.#editDisplay.forCwd(settings.getCwd()),
 							});
 						}
 						call.setArgsComplete();

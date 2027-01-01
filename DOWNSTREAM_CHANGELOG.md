@@ -6,6 +6,8 @@ What this fork changes relative to [can1357/oh-my-pi](https://github.com/can1357
 
 Behavioral changes this fork carries beyond the build and release pipeline (authoritative list: `git diff upstream/main..HEAD`):
 
+- **Edit transcript summaries.** Put `{"bun.lock": "summary"}` in the project's `.omp/edit-display.json` to show line counts instead of completed `edit` and `apply_patch` diffs. Exact, case-sensitive basenames match at any depth; `"full"` is the default. Restart omp after changing the file. Pending previews, errors, and saved edits stay intact.
+
 - **Per-item Hindsight retain tags.** The `retain` tool accepts optional per-item `tags` that replace the session-default tags for that item; global items stay untagged, tagged requests send `observation_scopes: combined`, and every item's tags are validated before any part of a batch is queued. Ported onto upstream's durable retain outbox. See [docs/memory.md](docs/memory.md).
 - **Local judgment fixes.** Small local models judge multi-question requests one question at a time (`LocalJudge`), and an explicit empty `retry.fallbackChains.judge` chain opts out of remote/session judge fallback. Opt-in quality runner: `bun packages/coding-agent/bench/local-judge.ts`. See [docs/local-models.md](docs/local-models.md).
 - **Subagent resolved model in history titles.** `history://` transcript titles include the subagent's resolved model (upstream 19.4 already surfaces it in task envelopes).

@@ -14,6 +14,7 @@
  * one framed card (or inline row for a delete or a plain move) per file,
  * with the raw diff text the old renderer drew.
  */
+import * as path from "node:path";
 import { parseCompactDiff } from "@oh-my-pi/pi-tui/text/diff";
 import { isRecord, sanitizeText } from "@oh-my-pi/pi-utils";
 import type { JSXNode } from "@oh-my-pi/pi-tui";
@@ -85,6 +86,7 @@ type EditDiffPreview = {
 /** What the transcript threads to an edit call (the host's preview computations). */
 interface EditContext {
 	readonly editMode?: EditMode;
+	readonly summaryFiles?: ReadonlySet<string>;
 	readonly editDiffPreview?: EditDiffPreview;
 	readonly perFileDiffPreview?: readonly PerFileDiffPreview[];
 	readonly editStreamingFallback?: string;
@@ -650,6 +652,13 @@ function fileParts(
 	const previewError = preview?.error ? shownError(preview.error) : undefined;
 	const previewDiff = preview && !preview.error ? preview.diff : undefined;
 	const diffText = failed ? undefined : details?.diff || previewDiff;
+	const summaryFiles = context.summaryFiles;
+	const summary =
+		Boolean(diffText) &&
+		summaryFiles !== undefined &&
+		(summaryFiles.has(path.win32.basename(detailPath ?? rawPath)) ||
+			(moveSource !== undefined && summaryFiles.has(path.win32.basename(moveSource))) ||
+			(rename !== undefined && summaryFiles.has(path.win32.basename(rename))));
 	const line =
 		(preview && !preview.error ? preview.firstChangedLine : undefined) ||
 		(details && !failed ? details.firstChangedLine : undefined);
@@ -675,14 +684,15 @@ function fileParts(
 			display || (details && "errorText" in details ? details.errorText : "") || resultText(result as ToolResult),
 		);
 		if (errorText) body.push(<ErrorText message={errorText} />);
-	} else if (diffText) body.push(<DiffNode diff={diffText} path={detailPath ?? rawPath} />);
-	else if (diffNotice) body.push(<NoteText message={diffNotice} />);
+	} else if (diffText) {
+		if (!summary) body.push(<DiffNode diff={diffText} path={detailPath ?? rawPath} />);
+	} else if (diffNotice) body.push(<NoteText message={diffNotice} />);
 	else if (previewError) body.push(<ErrorText message={previewError} />);
 	else if (details && op !== "delete" && op !== "create" && !rename)
 		body.push(<NoteText message={`No changes were made${shown ? ` to ${shown}` : ""}.`} />);
 	if (rejected) body.push(<ErrorText message={rejected} />);
 	if (diagnostics) body.push(<DiagnosticsSection diagnostics={diagnostics} />);
-	const stats = diffText ? diffStats(diffText) : { added: 0, removed: 0 };
+	const stats = diffText ? diffStats(diffText) : undefined;
 
 	const inline =
 		!isError &&
@@ -706,11 +716,11 @@ function fileParts(
 	} else {
 		const parts: EditBodyPart[] = [];
 		if (checkoutNotice) parts.push({ k: "note", text: checkoutNotice });
-		const headerDiff = failed ? undefined : details?.diff || previewDiff;
 		if (failed) {
 			if (errorText) parts.push({ k: "error", text: errorText });
-		} else if (details?.diff) parts.push({ k: "diff", diff: details.diff, path: rawPath });
-		else if (diffNotice) parts.push({ k: "note", text: diffNotice });
+		} else if (details?.diff) {
+			if (!summary) parts.push({ k: "diff", diff: details.diff, path: rawPath });
+		} else if (diffNotice) parts.push({ k: "note", text: diffNotice });
 		else if (details) {
 			if (op !== "delete" && op !== "create" && !rename) {
 				const noChange = detailPath ? displayPath(detailPath) : rawPath ? displayPath(sanitizeText(rawPath)) : "";
@@ -718,18 +728,18 @@ function fileParts(
 			}
 		} else if (preview) {
 			if (previewError) parts.push({ k: "error", text: previewError });
-			else if (preview.diff) parts.push({ k: "diff", diff: preview.diff, path: rawPath });
+			else if (preview.diff && !summary) parts.push({ k: "diff", diff: preview.diff, path: rawPath });
 		}
 		if (rejected) parts.push({ k: "error", text: rejected });
 		if (diagnostics) parts.push({ k: "diagnostics", diagnostics });
 		card = {
-			kind: "card",
+			kind: summary && parts.length === 0 ? "inline" : "card",
 			title: operationTitle(op),
 			path: rawPath,
 			rename,
 			link,
 			icon: isError ? "error" : state.isPartial ? "success" : "edit",
-			stats: headerDiff ? diffStats(headerDiff) : undefined,
+			stats,
 			body: parts,
 			phase: isError ? "error" : state.isPartial ? "partial" : "success",
 		};
@@ -742,7 +752,8 @@ function fileParts(
 			rename: rename === undefined ? undefined : sanitizeText(rename),
 			moved: inline && op !== "delete",
 			href: fileHref(detailPath),
-			...stats,
+			added: stats?.added ?? 0,
+			removed: stats?.removed ?? 0,
 		},
 		isError,
 		diagnostics,
@@ -801,7 +812,7 @@ function resultView(
 			term: { look: "edit", spinning: false, margin: false, edit: { cards, pending } satisfies EditTerm },
 		};
 	}
-	const file = fileParts(result, state, context, args);
+	const file = fileParts(perFile?.[0] ? { ...result, details: perFile[0] } : result, state, context, args);
 	return {
 		head: editHead({ ...file.head, diagnostics: [file.diagnostics] }),
 		body: file.body.length > 0 ? file.body : undefined,
