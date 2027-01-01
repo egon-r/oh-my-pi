@@ -174,6 +174,8 @@ export interface FileChangeReport {
 
 /** Session context for tool factories */
 export interface ToolSession {
+	/** `--bare`: tools describe themselves briefly. */
+	bare?: boolean;
 	/** Current working directory */
 	cwd: string;
 	/** Child checkout selected for this cwd at the last system-prompt build. Never starts discovery. */

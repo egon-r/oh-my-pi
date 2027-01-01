@@ -1082,6 +1082,8 @@ export interface CreateAgentSessionOptions {
 	mountedToolNames?: string[];
 	/** Limit the session to explicitly supplied tool names, without discovered extras. */
 	restrictToolNames?: boolean;
+	/** `--bare`: short tool descriptions and no date/cwd reminder (see `fork/bare-session.ts`). */
+	bare?: boolean;
 	/**
 	 * Permit only caller-supplied SDK custom tools inside a restricted session.
 	 * They must still be named in {@link toolNames}; discovered extensions, MCP,
@@ -3039,6 +3041,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			}
 		};
 		const toolSession: ToolSession = {
+			bare: options.bare,
 			get cwd() {
 				return sessionManager.getCwd();
 			},
@@ -5666,6 +5669,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// Keep per-request volatility out of the system prompt: the date/cwd
 				// reminder rides on the first user turn so open-weight providers keep
 				// their tool-schema prefix cache (#7404).
+				// The `--bare` system prompt states both itself.
+				if (options.bare) return transformed;
 				return dateCwdReminder.transform(
 					transformed,
 					formatLocalCalendarDate(),

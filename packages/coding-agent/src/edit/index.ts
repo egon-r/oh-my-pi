@@ -70,6 +70,7 @@ import { createCheckoutNotice } from "./checkout-notice";
 import hashlineCompactPrompt from "./hashline-compact.md" with { type: "text" };
 import { MAGIC_EDIT_GRAMMAR, magicEditPaths, runMagicEdit } from "./magic";
 import { requireOnePlace } from "./payload-scope";
+import bareEditDescription from "../prompts/tools/bare-edit.md" with { type: "text" };
 import magicEditDescription from "../prompts/tools/magic-edit.md" with { type: "text" };
 import { getLspBatchRequest } from "../lsp/batch";
 import {
@@ -611,6 +612,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 	}
 
 	get description(): string {
+		if (this.session.bare) return prompt.render(bareEditDescription);
 		if (this.#magic) return prompt.render(magicEditDescription);
 		return resolveEditToolDescription(this.mode, this.session.getActiveModel?.());
 	}

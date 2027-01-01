@@ -72,6 +72,7 @@ import {
 	UrlFsError,
 } from "../internal-urls/url-filesystem";
 import { PipeTextSources, TextTap } from "../job-widgets";
+import bareBashDescription from "../prompts/tools/bare-bash.md" with { type: "text" };
 import bashDescription from "../prompts/tools/bash.md" with { type: "text" };
 import { enforceInlineByteCap, saveOutputArtifact } from "./streaming-output";
 import { resolveCliEntryCmd } from "../subprocess/worker-client";
@@ -1090,6 +1091,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 	readonly label = "Bash";
 	readonly loadMode = "essential";
 	get description(): string {
+		if (this.session.bare) return prompt.render(bareBashDescription);
 		const shellConfig = this.session.settings.getShellConfig();
 		const approvalPatternsActive =
 			canToolAllowAvoidPrompt("bash", "exec", { settings: this.session.settings }) &&

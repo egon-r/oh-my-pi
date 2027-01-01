@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `--bare`: a `--clean` session without the system prompt. The model gets only the OS, date and cwd, and `bash` and `edit` with short descriptions.
+
 ### Fixed
 
 - `commit()` now prints and returns what the repository's post-commit hook printed (`hookOutput`), also when the hook fails.

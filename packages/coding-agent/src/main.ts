@@ -216,6 +216,7 @@ import {
 import { cfgDisabledProviders, cfgEnabledModels, cfgModelProviderOrder, cfgModelRoles } from "./config/model-settings";
 import { cfgTaskAgentIdleTtlMs, cfgTaskMaxRecursionDepth } from "./task/settings";
 import { canSpawnAtDepth } from "./task/types";
+import { applyBareSession } from "./fork/bare-session";
 import { cfgSkillsIncludeSkills } from "./extensibility/settings";
 import { cfgWorkspaceAdditionalDirectories } from "./session/context-settings";
 import { ensureTheme, getTerminalAppearance, initTheme, stopThemeWatcher } from "./ui/theme/service";
@@ -1594,6 +1595,8 @@ export async function buildSessionOptions(
 	if (parsed.systemPrompt !== undefined && !systemPromptFile) options.customSystemPrompt = parsed.systemPrompt;
 	if (parsed.appendSystemPrompt !== undefined && !appendSystemPromptFile)
 		options.appendSystemPrompt = parsed.appendSystemPrompt;
+	// Replaces the whole built prompt, including whatever the inputs above would have rendered.
+	if (parsed.bare) await applyBareSession(parsed, activeSettings, options, options.cwd ?? getProjectDir());
 	const titleSystemPrompt = await resolvePromptInput(
 		discoverTitleSystemPromptFile(options.cwd),
 		"title system prompt",

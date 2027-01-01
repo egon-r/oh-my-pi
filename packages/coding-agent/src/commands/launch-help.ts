@@ -168,6 +168,10 @@ export const launchHelp = {
 			description:
 				"Bare session: no context files, rules, skills, extensions, MCP, memory, LSP or titles. Tools: read, bash, edit, write, grep, glob, or exactly --tools. Pair with --model <id>:<effort>",
 		}),
+		bare: Flags.boolean({
+			description:
+				"--clean without the system prompt: only OS, date and cwd. Tools: bash, edit (short descriptions), or exactly --tools",
+		}),
 		"spinner-interval": Flags.string({
 			description:
 				"Milliseconds between spinner frames (default 80, terminal title 250; 0 = static). Overrides tui.spinnerInterval and PI_SPINNER_INTERVAL for this run",

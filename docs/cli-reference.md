@@ -230,6 +230,7 @@ Related flags for headless runs:
 - `--mode json` — emit structured events instead of rendered text.
 - `--no-title` — skip title auto-generation (also `PI_NO_TITLE`).
 - `--clean` — bare session: the switches above plus `--no-rules`, `--no-context-files`, no `APPEND_SYSTEM.md`, and a sealed tool list (no MCP servers, memory or auto-learn) of `read,bash,edit,write,grep,glob`, or exactly `--tools`. `SYSTEM.md` still applies. Pair it with `--model <id>:<effort>`; `-e`, `--hook` and `--trusted-extension` are refused.
+- `--bare` — `--clean` without the system prompt: the model gets the OS, date and cwd, plus any `--system-prompt` / `--append-system-prompt` text (`SYSTEM.md` does not apply). Tools are `bash,edit`, or exactly `--tools`; `bash` and `edit` have short descriptions. Intent labels, advisors, Spotlight and the date/cwd reminder are off; compaction and the eride integration stay. `--system-prompt-template` is refused.
 - `--max-time <duration>` — bound the run.
 - `--wait-async` — keep the run open for ordinary backgrounded calls and subagent results even when `async.printWake` is off (below).
 - `--warn-cost <usd>` / `--max-cost <usd>` — warn at, or stop sending model requests from, a spend.

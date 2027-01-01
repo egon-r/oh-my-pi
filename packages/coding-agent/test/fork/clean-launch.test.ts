@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
-import { CLEAN_TOOLS } from "@oh-my-pi/pi-coding-agent/fork/clean-launch";
+import { BARE_TOOLS, CLEAN_TOOLS } from "@oh-my-pi/pi-coding-agent/fork/clean-launch";
 
 describe("--clean", () => {
 	it("means the same launch as the switches it replaces", () => {

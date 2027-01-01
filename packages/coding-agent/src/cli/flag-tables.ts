@@ -122,6 +122,8 @@ const BOOLEAN_FIELDS = {
 	"--usage": "usage",
 	/** Expands to the isolation switches above (`fork/clean-launch.ts`). */
 	"--clean": "clean",
+	/** `--clean` without the bundled prompt (`fork/bare-session.ts`). */
+	"--bare": "bare",
 	/** RPC modes only: run extensions without a UI; `rpc-ui` tool UI remains enabled. */
 	"--no-ui": "noUi",
 	"--auto-approve": "autoApprove",
