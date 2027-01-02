@@ -4,7 +4,7 @@
 
 ### Added
 
-- `--bare`: a `--clean` session without the system prompt. The model gets only the OS, date and cwd, and `bash` and `edit` with short descriptions.
+- `--bare`: a `--clean` session without the system prompt. The model gets only the OS, date and cwd, and `bash` and `edit` with short descriptions. Vision models can view local images through `bash` without adding `read`.
 
 ### Fixed
 

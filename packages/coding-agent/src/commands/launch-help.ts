@@ -170,7 +170,7 @@ export const launchHelp = {
 		}),
 		bare: Flags.boolean({
 			description:
-				"--clean without the system prompt: only OS, date and cwd. Tools: bash, edit (short descriptions), or exactly --tools",
+				"--clean without the system prompt: only OS, date and cwd. Tools: bash, edit (short descriptions), or exactly --tools. Bash can view local images on vision models",
 		}),
 		"spinner-interval": Flags.string({
 			description:

@@ -24,6 +24,7 @@ import type {
 	ToolTier,
 } from "@oh-my-pi/pi-agent-core";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
+import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
 import {
 	analyzeBashApproval,
 	type ApprovalAndClause,
@@ -63,6 +64,7 @@ import { LiveFrames } from "../exec/live-frames";
 import { BASH_SESSION_ENV, bashSessionTag } from "../exec/session-processes";
 import { shellMounts, shellProcessCommand } from "../exec/shell-process";
 import { backgroundJobToolContext, createToolCommandHandler, toolCommandNames } from "../exec/tool-command-host";
+import { runViewImageCommand, VIEW_IMAGE_COMMAND } from "../exec/view-image-command";
 import { InternalUrlRouter } from "../internal-urls";
 import { sessionResolveContext } from "../internal-urls/context";
 import {
@@ -124,7 +126,7 @@ import {
 	cfgBashGitGuard,
 	cfgBashPatterns,
 } from "../exec/settings";
-import { cfgDisplayShellVisualization } from "../modes/settings";
+import { cfgDisplayShellVisualization, cfgImagesBlockImages } from "../modes/settings";
 import { cfgWorktreeClone, ovnfsCommand } from "../task/settings";
 import { sessionShellSpeech } from "../tts/shell-speech";
 import { nativeShapingOff, shapeToolText, shapingExperiment } from "../spotlight";
@@ -1091,7 +1093,11 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 	readonly label = "Bash";
 	readonly loadMode = "essential";
 	get description(): string {
-		if (this.session.bare) return prompt.render(bareBashDescription);
+		if (this.session.bare) {
+			return prompt.render(bareBashDescription, {
+				viewImage: this.#canViewImage(),
+			});
+		}
 		const shellConfig = this.session.settings.getShellConfig();
 		const approvalPatternsActive =
 			canToolAllowAvoidPrompt("bash", "exec", { settings: this.session.settings }) &&
@@ -1150,6 +1156,15 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 
 	constructor(private readonly session: ToolSession) {}
 
+	#canViewImage(model = this.session.getActiveModel?.()): boolean {
+		return (
+			this.session.bare === true &&
+			model !== undefined &&
+			sendsImageInputOnWire(model) &&
+			!cfgImagesBlockImages.get(this.session.settings)
+		);
+	}
+
 	/**
 	 * URL filesystem for one embedded-shell run: this session's context, cancelled by the run's own
 	 * signal. Without `onWrite` the run's writes to handler-written URLs are refused.
@@ -1195,6 +1210,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		},
 	): ShellCommands | undefined {
 		const { recorder, onChange, lifetime, context, toolCallId } = options;
+		const viewImage = this.#canViewImage(context?.model);
 		const live = shellCommandsWithO2ctl(
 			this.session,
 			names,
@@ -1225,10 +1241,15 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			}),
 			lifetime.jobSignal,
 		);
-		if (!live || !job) return undefined;
+		if (!live || !job) {
+			return viewImage ? { names: [VIEW_IMAGE_COMMAND], handler: runViewImageCommand } : undefined;
+		}
 		return {
-			names: live.names,
-			handler: request => (lifetime.settled() ? job : live).handler(request),
+			names: viewImage ? [...live.names, VIEW_IMAGE_COMMAND] : live.names,
+			handler: request =>
+				viewImage && request.name === VIEW_IMAGE_COMMAND
+					? runViewImageCommand(request)
+					: (lifetime.settled() ? job : live).handler(request),
 		};
 	}
 
