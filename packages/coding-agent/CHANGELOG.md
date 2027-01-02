@@ -9,13 +9,14 @@
 ### Fixed
 
 - `commit()` now prints and returns what the repository's post-commit hook printed (`hookOutput`), also when the hook fails.
+- In an eride window that moved to another tab, `ask` forms and tool approvals still go to that window; omp now names it by `ERIDE_WINDOW_UUID`.
 
 
 
 ### Changed
 
 - In an eride window, `ask` forms, card decks, MCP elicitations and tool approvals are no longer drawn in the terminal while eride shows them: one status line waits, the key that moves to a waiting question (Shift+Tab by default) shows the dialog to answer here, and eride that cannot show a request brings the dialog back. Approvals and elicitations answered in eride leave a line in the transcript.
-- In an eride window (`ERIDE_SOCKET` and `ERIDE_WINDOW` set), the system prompt tells the main agent how to use eride's splits, browser windows and dialogs instead of listing the eride MCP tools, and its internal URL list is shorter, with the full text in `help://read/urls`. Outside eride the prompt is unchanged.
+- In an eride window (`ERIDE_SOCKET` and `ERIDE_WINDOW_UUID` set), the system prompt tells the main agent how to use eride's splits, browser windows and dialogs instead of listing the eride MCP tools, and its internal URL list is shorter, with the full text in `help://read/urls`. Outside eride the prompt is unchanged.
 - In an eride window, questions and approvals are real dialogs there: `ask` forms, card decks and MCP elicitations (with Decline) go to eride as one `request` on its control socket — the whole form, its text and fields in document order, not popup buttons — and an answer there closes omp's dialog and submits the same data the TUI would; the first answer on either side wins. Tool approvals offer every answer the prompt has (this call, the session, each remembered grant; only the ones remembered across sessions ask to be held), and feedback written with an answer reaches the model as a steering message after the tool result. While the user fills a form in eride, omp's ask countdown waits. The old `ask` popup line is gone; an eride that cannot answer leaves omp's own prompt as the only way to answer. See eride's docs/acp.md.
 - Fork default-off surfaces: 46 builtin slash commands (collab/sharing, voice and recording, experimental modes like `ratchet`/`tan`/`omfg`, workspace dirs, plugin and skill management, `git`/`commit`/`perf`, and the `clear`/`fresh`/`handoff`/`modelpreset` overlaps) are disabled on the TUI and ACP user surface — typing one shows `/<name> is disabled. Set OMP_ENABLE_SLASH=<name> to enable it.` and `OMP_ENABLE_SLASH=<name[,name…]|all>` re-enables at startup; disabled names stay reserved, and the settings panel plus `omp config list` hide the Collab, Speech, Mnemopi, Sharpshooter, Fireworks, Tiny Model and Privacy groups (anything those layers or an env var configure stays visible)
 

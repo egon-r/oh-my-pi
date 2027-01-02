@@ -36,7 +36,7 @@ import { attachTerminal, createInteractiveModeContext } from "../../helpers/inte
 
 beforeAll(() => initTheme());
 // A test run inside an eride window must not send its questions there.
-const erideEnv = { ERIDE_SOCKET: Bun.env.ERIDE_SOCKET, ERIDE_WINDOW: Bun.env.ERIDE_WINDOW };
+const erideEnv = { ERIDE_SOCKET: Bun.env.ERIDE_SOCKET, ERIDE_WINDOW_UUID: Bun.env.ERIDE_WINDOW_UUID };
 beforeEach(() => {
 	for (const key of Object.keys(erideEnv)) delete process.env[key];
 });
@@ -1152,7 +1152,7 @@ describe("ExtensionUiController inside eride", () => {
 			fs.rmSync(dir, { recursive: true, force: true });
 		});
 		process.env.ERIDE_SOCKET = socketPath;
-		process.env.ERIDE_WINDOW = "3";
+		process.env.ERIDE_WINDOW_UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 		return {
 			hungUp: hungUp.promise,
 			async reply(line: string) {
@@ -1192,7 +1192,7 @@ describe("ExtensionUiController inside eride", () => {
 			"is unreachable",
 			async () => {
 				process.env.ERIDE_SOCKET = path.join(os.tmpdir(), "omp-no-eride.sock");
-				process.env.ERIDE_WINDOW = "3";
+				process.env.ERIDE_WINDOW_UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 			},
 		],
 	])("shows the form when eride %s", async (_name, arrange) => {

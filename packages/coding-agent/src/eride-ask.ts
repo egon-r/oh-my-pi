@@ -1,9 +1,9 @@
 /**
  * Questions and approvals routed to eride, the terminal workspace omp may run inside.
  *
- * eride exports `ERIDE_SOCKET` (its control socket) and `ERIDE_WINDOW` (this window's id) to every
- * window's child. When omp needs a decision (a form, a tool approval) it opens a connection, writes one
- * `window=<id> request <json>` line and keeps it open: eride writes `{"status":"active"}` lines while
+ * eride exports `ERIDE_SOCKET` (its control socket) and `ERIDE_WINDOW_UUID` (this window's UUID, which
+ * stays with it when it moves to another tab) to every window's child. When omp needs a decision (a form, a tool approval) it opens a connection, writes one
+ * `window=<uuid> request <json>` line and keeps it open: eride writes `{"status":"active"}` lines while
  * the user edits, then one final reply, then closes. While eride holds the request omp draws one status
  * line in place of its own prompt ({@link ErideHold}); an answer closes it, anything else (`withdrawn`,
  * `error: …`, a hang-up) shows omp's prompt, the only way to answer then. Hanging up withdraws the request.
@@ -36,9 +36,11 @@ import {
 import type { ChoiceField, FormBlock, FormField, HtmlForm, SwipeCard, TextField } from "./tools/html-form/parse";
 import { spansText } from "./tools/html-form/parse";
 
+const WINDOW_UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
 /** Whether this process runs in an eride window whose control socket is known. */
 export function isInEride(env: NodeJS.ProcessEnv = process.env): boolean {
-	return !!env.ERIDE_SOCKET && /^\d{1,3}$/.test(env.ERIDE_WINDOW ?? "");
+	return !!env.ERIDE_SOCKET && WINDOW_UUID.test(env.ERIDE_WINDOW_UUID ?? "");
 }
 
 /**
@@ -519,7 +521,7 @@ function parseReply(line: string): ErideReply | "active" | undefined {
 export async function requestEride(call: ErideCall): Promise<ErideReply | undefined> {
 	const env = call.env ?? process.env;
 	if (!isInEride(env) || call.signal?.aborted) return undefined;
-	const line = `window=${env.ERIDE_WINDOW} request ${JSON.stringify({ ...call.request, exclusive: true })}\n`;
+	const line = `window=${env.ERIDE_WINDOW_UUID} request ${JSON.stringify({ ...call.request, exclusive: true })}\n`;
 	if (Buffer.byteLength(line) > LINE_MAX) {
 		logger.debug("eride request: over the line limit, not sent", { kind: call.request.kind });
 		return undefined;

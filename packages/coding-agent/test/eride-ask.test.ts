@@ -27,10 +27,12 @@ import { parseHtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
 import { useSessionHarness } from "./helpers/agent-session-9";
 import { stubTool, toolCallResponse } from "./helpers/agent-session-8";
 
+const WINDOW = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
 // This shell may itself run inside eride: no test here reaches the real control socket.
 const saved: [string, string | undefined][] = [];
 beforeEach(() => {
-	for (const key of ["ERIDE_SOCKET", "ERIDE_WINDOW"] as const) {
+	for (const key of ["ERIDE_SOCKET", "ERIDE_WINDOW_UUID"] as const) {
 		saved.push([key, process.env[key]]);
 		delete process.env[key];
 	}
@@ -79,7 +81,7 @@ function fakeEride(onLine: (socket: { write(text: string | Uint8Array): void; en
 		},
 	});
 	return {
-		env: { ERIDE_SOCKET: socketPath, ERIDE_WINDOW: "3" } as NodeJS.ProcessEnv,
+		env: { ERIDE_SOCKET: socketPath, ERIDE_WINDOW_UUID: WINDOW } as NodeJS.ProcessEnv,
 		state,
 		stop: () => {
 			server.stop(true);
@@ -90,8 +92,8 @@ function fakeEride(onLine: (socket: { write(text: string | Uint8Array): void; en
 
 /** The request of the one line a fake eride got. */
 function requestOf(line: string): ErideRequest {
-	expect(line).toMatch(/^window=3 request \{.*\}$/);
-	return JSON.parse(line.slice("window=3 request ".length)) as ErideRequest;
+	expect(line).toMatch(new RegExp(`^window=${WINDOW} request \\{.*\\}$`));
+	return JSON.parse(line.slice(`window=${WINDOW} request `.length)) as ErideRequest;
 }
 
 describe("eride form request", () => {
@@ -345,7 +347,7 @@ describe("eride request over a socket", () => {
 		const text = "é".repeat(400_000);
 		const reply = await requestEride({
 			request: { v: 1, kind: "approval", who: "omp", title: "t", body: [{ kind: "code", text }], choices: [] },
-			env: { ERIDE_SOCKET: socketPath, ERIDE_WINDOW: "3" },
+			env: { ERIDE_SOCKET: socketPath, ERIDE_WINDOW_UUID: WINDOW },
 		});
 		expect(reply).toEqual({ status: "declined" });
 		const request = requestOf(Buffer.concat(chunks).toString().trimEnd()) as ErideApprovalRequest;
@@ -374,7 +376,7 @@ describe("eride request over a socket", () => {
 		expect(
 			await requestEride({
 				request: { v: 1, kind: "form", who: "omp", title: "t", items: [] },
-				env: { ERIDE_SOCKET: "/nonexistent/dir/s.sock", ERIDE_WINDOW: "3" },
+				env: { ERIDE_SOCKET: "/nonexistent/dir/s.sock", ERIDE_WINDOW_UUID: WINDOW },
 			}),
 		).toBeUndefined();
 	});

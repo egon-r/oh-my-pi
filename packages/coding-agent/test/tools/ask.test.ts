@@ -27,7 +27,7 @@ afterAll(() => setCurrentTheme(restoreTheme));
 // eride socket; tests that need one start their own fake and set the variables themselves.
 const savedErideEnv: [string, string | undefined][] = [];
 beforeEach(() => {
-	for (const key of ["ERIDE_SOCKET", "ERIDE_WINDOW"] as const) {
+	for (const key of ["ERIDE_SOCKET", "ERIDE_WINDOW_UUID"] as const) {
 		savedErideEnv.push([key, process.env[key]]);
 		delete process.env[key];
 	}
